@@ -20,8 +20,8 @@ use pgnative_results::viewport::ViewportState;
 use pgnative_schema::completion::CompletionEngine;
 use pgnative_schema::model::SchemaModel;
 use rune::{
-    col, el, icon, row, spacer, text, App, AppSpec, BackdropBlur, Color, ColorScheme, Cursor, Cx,
-    El, Key, KeyEvent, TextEdit, TextStyle, Transition, Tx, Waker,
+    col, el, icon, row, spacer, text, App, AppSpec, Color, ColorScheme, Cursor, Cx, El, Key,
+    KeyEvent, TextEdit, TextStyle, Transition, Tx, Waker,
 };
 use rune_kit::{root, Button, ControlSize};
 use secrecy::SecretString;
@@ -1271,6 +1271,7 @@ impl PgnativeApp {
 
         let mut capsule = row()
             .key("workspace-header-capsule")
+            .mark(crate::ui::glass_compositor::GLASS_TOOLBAR_MARK)
             .w_full()
             .h(44.0)
             .px(8.0)
@@ -1278,11 +1279,9 @@ impl PgnativeApp {
             .center_y()
             .radius(999.0)
             .clip_rounded(999.0)
-            .backdrop_blur(BackdropBlur::new(28.0))
-            .fill(t.glass_regular_bg)
+            .fill(t.glass_tint_overlay)
             .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
             .border(1.0, t.glass_rim)
-            .shadow(6.0, 20.0, t.glass_outer_shadow)
             .box_shadow(t.inset_top_highlight());
 
         if !self.explorer_open {
@@ -1651,15 +1650,14 @@ impl PgnativeApp {
 
         let modal_card = col()
             .key("tx-disconnect-dialog")
+            .mark(crate::ui::glass_compositor::GLASS_MODAL_MARK)
             .w(500.0)
             .radius(t.radius_sheet)
             .continuous_corners()
             .clip_rounded(t.radius_sheet)
-            .backdrop_blur(BackdropBlur::new(32.0))
-            .fill(t.glass_regular_bg)
+            .fill(t.glass_tint_overlay)
             .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
             .border(1.0, t.glass_rim)
-            .shadow(20.0, 56.0, t.modal_shadow)
             .box_shadow(t.inset_top_highlight())
             .padding(22.0)
             .gap(14.0)
@@ -1692,6 +1690,7 @@ impl PgnativeApp {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .child(
                 el().key("tx-disconnect-scrim")
+                    .mark(crate::ui::glass_compositor::MODAL_SCRIM_MARK)
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(t.scrim)
                     .transition(Transition::opacity())
@@ -1809,11 +1808,18 @@ impl PgnativeApp {
             .w_full()
             .h_full()
             .padding(10.0)
-            .fill(t.outer_bg)
             .motion(rune::tok::motion::SNAPPY)
             .child(explorer_slot)
             .child(workspace_card)
             .child(history_slot);
+
+        let backdrop = el()
+            .key("app-backdrop")
+            .w_full()
+            .h_full()
+            .fill(t.outer_bg)
+            .gradient(t.backdrop_top_left, t.backdrop_bottom_right)
+            .child(shell);
 
         if s.connections_open {
             crate::ui::connections::push_connections_modal(s, k, &mut layer);
@@ -1823,7 +1829,7 @@ impl PgnativeApp {
             Self::push_tx_disconnect_modal(id, &t, k, &mut layer);
         }
 
-        root(shell, layer)
+        root(backdrop, layer)
     }
 }
 
@@ -2290,16 +2296,53 @@ static SCENES: &[SceneEntry] = &[
     ("stress-50k", scene_stress_50k),
 ];
 
+/// Detect the best installed sans and monospace font families for Rune's single-family [`AppSpec`].
+fn detect_font_families() -> (&'static str, &'static str) {
+    const SANS_PREFS: &[&str] = &[
+        "SF Pro Text",
+        "SF Pro Display",
+        "Inter",
+        "Adwaita Sans",
+        "Cantarell",
+        "Segoe UI",
+        "Noto Sans",
+        "DejaVu Sans",
+    ];
+    const MONO_PREFS: &[&str] = &[
+        "SF Mono",
+        "Liga SFMono Nerd Font",
+        "SFMono Nerd Font",
+        "SFMono Nerd Font Mono",
+        "JetBrains Mono",
+        "JetBrainsMono Nerd Font",
+        "Adwaita Mono",
+        "Fira Code",
+        "DejaVu Sans Mono",
+    ];
+
+    let installed = rune::text::installed_families();
+    let pick = |prefs: &[&'static str], fallback: &'static str| -> &'static str {
+        prefs
+            .iter()
+            .copied()
+            .find(|pref| {
+                installed
+                    .iter()
+                    .any(|f| f.name().eq_ignore_ascii_case(pref))
+            })
+            .unwrap_or(fallback)
+    };
+
+    (pick(SANS_PREFS, "Inter"), pick(MONO_PREFS, "ui-monospace"))
+}
+
 /// Build the Rune [`AppSpec`] for pgNative (used by both native launch and headless tests).
 #[must_use]
 pub fn app_spec() -> AppSpec<PgnativeApp> {
     AppSpec {
         min_size: Some((900.0, 600.0)),
         scenes: SCENES,
-        families: (
-            "SF Pro Text, -apple-system, Inter, sans-serif",
-            "SF Mono, ui-monospace, monospace",
-        ),
+        families: detect_font_families(),
         setup: Some(setup_app),
         poll: Some(poll_app),
         ..AppSpec::new(
@@ -2309,6 +2352,15 @@ pub fn app_spec() -> AppSpec<PgnativeApp> {
             PgnativeApp::view,
         )
     }
+}
+
+/// Build the configured Rune [`App`] with the GPU Liquid Glass compositor attached.
+#[must_use]
+pub fn app() -> App<PgnativeApp> {
+    App::new(app_spec())
+        .srgb_blend(false)
+        .compositor(crate::ui::glass_compositor::LiquidGlassCompositor::default())
+        .on_key_capture(handle_key_capture)
 }
 
 /// Launch the native Rune desktop application.
@@ -2327,9 +2379,7 @@ pub fn run_native() {
         .expect("tokio runtime for AppRuntime dispatcher");
     let _guard = rt.enter();
 
-    App::new(app_spec())
-        .on_key_capture(handle_key_capture)
-        .run();
+    app().run();
 }
 
 #[cfg(test)]

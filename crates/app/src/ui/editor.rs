@@ -11,12 +11,12 @@ use pgnative_schema::completion::{
 };
 use pgnative_schema::model::types::RelationId;
 use rune::{
-    col, row, spacer, text, Align, BackdropBlur, Color, Cursor, El, Span, TextEdit, TextStyle,
-    Transition,
+    col, row, spacer, text, Align, Color, Cursor, El, Span, TextEdit, TextStyle, Transition,
 };
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 
+use crate::ui::glass_compositor::GLASS_POPOVER_MARK;
 use crate::ui::icons;
 use crate::ui::theme::{Theme, SPRING_PILL, SPRING_PRESS_DOWN, SPRING_PRESS_UP, SPRING_SHEET_EXIT};
 use crate::PgnativeApp;
@@ -393,16 +393,15 @@ fn build_completion_popup(s: &PgnativeApp, t: &Theme, tab: &EditorTab) -> Option
 
     let mut box_el = col()
         .key("completion-popup")
+        .mark(GLASS_POPOVER_MARK)
         .w_full()
         .max_w(360.0)
         .radius(14.0)
         .continuous_corners()
         .clip_rounded(14.0)
-        .backdrop_blur(BackdropBlur::new(24.0))
-        .fill(t.glass_regular_bg)
+        .fill(t.glass_tint_overlay)
         .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
         .border(1.0, t.glass_rim)
-        .shadow(10.0, 32.0, t.modal_shadow)
         .box_shadow(t.inset_top_highlight())
         .padding(6.0)
         .gap(2.0)

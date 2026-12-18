@@ -33,14 +33,23 @@ pub const SPRING_PRESS_UP: Spring = Spring::new(0.28, 0.15);
 /// Pure Apple macOS Tahoe Liquid Glass + HIG design token set.
 #[derive(Debug, Clone)]
 pub struct Theme {
-    /// True Apple grouped outer canvas (`#000000` dark / `#F2F2F7` light).
+    /// Luminous Apple macOS Tahoe outer canvas base (`#07090F` dark / `#E9EEF7` light).
     pub outer_bg: Color,
+    /// Ambient top-left atmospheric color pool (`#0F1E3A` dark / `#F8FAFF` light).
+    pub backdrop_top_left: Color,
+    /// Ambient bottom-right atmospheric color pool (`#1A1330` dark / `#DFE8F6` light).
+    pub backdrop_bottom_right: Color,
+    /// Subtle upper-center atmospheric tint so floating toolbar glass catches real refraction.
+    pub backdrop_glow: Color,
     /// Opaque content layer (`#1C1C1E` dark / `#FFFFFF` light) — never glass.
     pub content_bg: Color,
     /// Elevated opaque content surface (`#2C2C2E` dark / `#F9F9FB` light).
     pub content_elevated: Color,
     /// Regular Liquid Glass fill (`rgba(44,44,48,0.72)` dark / `rgba(255,255,255,0.74)` light).
     pub glass_regular_bg: Color,
+    /// Lighter translucent tint overlaid on GPU-refracted Liquid Glass slabs so text stays
+    /// WCAG-AA legible without obscuring Snell's law refraction, chromatic rims, or caustics.
+    pub glass_tint_overlay: Color,
     /// Sidebar Liquid Glass fill (`rgba(28,28,32,0.78)` dark / `rgba(246,246,250,0.80)` light).
     pub glass_sidebar_bg: Color,
     /// Luminous 1px specular glass edge (`rgba(255,255,255,0.22)` dark / `rgba(255,255,255,0.92)` light).
@@ -110,28 +119,32 @@ impl Theme {
     #[must_use]
     pub fn dark() -> Self {
         Self {
-            outer_bg: Color::srgb_u8(0, 0, 0),
-            content_bg: Color::srgb_u8(28, 28, 30),
-            content_elevated: Color::srgb_u8(44, 44, 46),
+            outer_bg: Color::srgb_u8(7, 9, 15),
+            backdrop_top_left: Color::srgba_u8(15, 30, 58, 230),
+            backdrop_bottom_right: Color::srgba_u8(26, 19, 48, 215),
+            backdrop_glow: Color::srgba_u8(24, 48, 88, 128),
+            content_bg: Color::srgb_u8(24, 25, 30),
+            content_elevated: Color::srgb_u8(40, 42, 48),
             glass_regular_bg: Color::srgba_u8(44, 44, 48, 184),
-            glass_sidebar_bg: Color::srgba_u8(28, 28, 32, 199),
+            glass_tint_overlay: Color::srgba_u8(26, 28, 36, 118),
+            glass_sidebar_bg: Color::srgba_u8(24, 26, 34, 196),
             glass_rim: Color::srgba_u8(255, 255, 255, 56),
             glass_sheen_top: Color::srgba_u8(255, 255, 255, 28),
             glass_sheen_bottom: Color::srgba_u8(255, 255, 255, 3),
             glass_inset_highlight: Color::srgba_u8(255, 255, 255, 34),
             glass_outer_shadow: Color::srgba_u8(0, 0, 0, 96),
-            field_bg: Color::srgba_u8(120, 120, 128, 61),
-            row_stripe: Color::srgb_u8(33, 33, 36),
+            field_bg: Color::srgba_u8(120, 120, 128, 66),
+            row_stripe: Color::srgb_u8(30, 31, 37),
             row_selected: Color::srgba_u8(10, 132, 255, 46),
-            hover_surface: Color::srgba_u8(255, 255, 255, 18),
-            active_toggle_bg: Color::srgba_u8(255, 255, 255, 32),
-            border: Color::srgba_u8(255, 255, 255, 23),
-            scrim: Color::srgba_u8(0, 0, 0, 128),
-            card_shadow: Color::srgba_u8(0, 0, 0, 110),
+            hover_surface: Color::srgba_u8(255, 255, 255, 20),
+            active_toggle_bg: Color::srgba_u8(255, 255, 255, 34),
+            border: Color::srgba_u8(255, 255, 255, 26),
+            scrim: Color::srgba_u8(4, 6, 12, 112),
+            card_shadow: Color::srgba_u8(0, 0, 0, 118),
             modal_shadow: Color::srgba_u8(0, 0, 0, 148),
             text_primary: Color::WHITE,
-            text_secondary: Color::srgba_u8(235, 235, 245, 166),
-            text_faint: Color::srgba_u8(235, 235, 245, 107),
+            text_secondary: Color::srgba_u8(235, 235, 245, 178),
+            text_faint: Color::srgba_u8(235, 235, 245, 140),
             accent: Color::srgb_u8(10, 132, 255),
             accent_fill: Color::srgb_u8(9, 116, 223),
             accent_hover: Color::srgb_u8(30, 138, 248),
@@ -152,28 +165,32 @@ impl Theme {
     #[must_use]
     pub fn light() -> Self {
         Self {
-            outer_bg: Color::srgb_u8(242, 242, 247),
+            outer_bg: Color::srgb_u8(233, 238, 247),
+            backdrop_top_left: Color::srgba_u8(248, 250, 255, 240),
+            backdrop_bottom_right: Color::srgba_u8(216, 228, 246, 230),
+            backdrop_glow: Color::srgba_u8(204, 222, 248, 165),
             content_bg: Color::WHITE,
-            content_elevated: Color::srgb_u8(249, 249, 251),
+            content_elevated: Color::srgb_u8(247, 249, 252),
             glass_regular_bg: Color::srgba_u8(255, 255, 255, 189),
-            glass_sidebar_bg: Color::srgba_u8(246, 246, 250, 204),
+            glass_tint_overlay: Color::srgba_u8(255, 255, 255, 128),
+            glass_sidebar_bg: Color::srgba_u8(246, 248, 253, 198),
             glass_rim: Color::srgba_u8(255, 255, 255, 235),
             glass_sheen_top: Color::srgba_u8(255, 255, 255, 140),
             glass_sheen_bottom: Color::srgba_u8(255, 255, 255, 13),
             glass_inset_highlight: Color::srgba_u8(255, 255, 255, 210),
             glass_outer_shadow: Color::srgba_u8(0, 0, 0, 20),
-            field_bg: Color::srgba_u8(120, 120, 128, 31),
-            row_stripe: Color::srgb_u8(249, 249, 251),
+            field_bg: Color::srgba_u8(120, 120, 128, 34),
+            row_stripe: Color::srgb_u8(247, 249, 252),
             row_selected: Color::srgba_u8(0, 122, 255, 31),
             hover_surface: Color::srgba_u8(60, 60, 67, 16),
-            active_toggle_bg: Color::srgba_u8(60, 60, 67, 26),
-            border: Color::srgba_u8(60, 60, 67, 31),
-            scrim: Color::srgba_u8(0, 0, 0, 56),
-            card_shadow: Color::srgba_u8(0, 0, 0, 20),
-            modal_shadow: Color::srgba_u8(0, 0, 0, 44),
+            active_toggle_bg: Color::srgba_u8(60, 60, 67, 28),
+            border: Color::srgba_u8(60, 60, 67, 34),
+            scrim: Color::srgba_u8(15, 23, 42, 46),
+            card_shadow: Color::srgba_u8(15, 23, 42, 22),
+            modal_shadow: Color::srgba_u8(15, 23, 42, 44),
             text_primary: Color::BLACK,
-            text_secondary: Color::srgba_u8(60, 60, 67, 186),
-            text_faint: Color::srgba_u8(60, 60, 67, 122),
+            text_secondary: Color::srgba_u8(60, 60, 67, 194),
+            text_faint: Color::srgba_u8(60, 60, 67, 154),
             accent: Color::srgb_u8(0, 122, 255),
             accent_fill: Color::srgb_u8(0, 113, 236),
             accent_hover: Color::srgb_u8(0, 102, 214),

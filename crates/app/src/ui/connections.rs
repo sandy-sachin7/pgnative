@@ -3,14 +3,12 @@
 //! - New Connection creation form with matched sliding segmented switcher (`Connection URL` | `Manual`)
 //! - Interruptible spring sheet presence transitions & tactile pointer-down `press_scale`.
 
-use rune::{
-    col, el, icon, row, spacer, text, BackdropBlur, Color, Cursor, El, TextEdit, TextStyle,
-    Transition,
-};
+use rune::{col, el, icon, row, spacer, text, Color, Cursor, El, TextEdit, TextStyle, Transition};
 use rune_kit::{
     Button, Callout, CalloutVariant, ControlSize, Kit, Select, SelectAppearance, TextInput,
 };
 
+use crate::ui::glass_compositor::{GLASS_MODAL_MARK, MODAL_SCRIM_MARK};
 use crate::ui::icons;
 use crate::ui::theme::{
     Theme, SPRING_PILL, SPRING_PRESS_DOWN, SPRING_PRESS_UP, SPRING_SHEET_ENTER, SPRING_SHEET_EXIT,
@@ -229,15 +227,14 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
 
     let mut modal_card = col()
         .key("connections-modal-card")
+        .mark(GLASS_MODAL_MARK)
         .w(520.0)
         .radius(t.radius_sheet)
         .continuous_corners()
         .clip_rounded(t.radius_sheet)
-        .backdrop_blur(BackdropBlur::new(32.0))
-        .fill(t.glass_regular_bg)
+        .fill(t.glass_tint_overlay)
         .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
         .border(1.0, t.glass_rim)
-        .shadow(20.0, 56.0, t.modal_shadow)
         .box_shadow(t.inset_top_highlight())
         .padding(22.0)
         .gap(16.0)
@@ -288,6 +285,7 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .child(
             el().key("connections-scrim")
+                .mark(MODAL_SCRIM_MARK)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .fill(t.scrim)
                 .transition(Transition::opacity())
@@ -309,7 +307,7 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
         );
 
     layer.push(overlay);
-    layer.extend(select_layer);
+    layer.extend(select_layer.into_iter().map(|el| el.mark(GLASS_MODAL_MARK)));
 }
 
 fn build_saved_picker(s: &PgnativeApp, k: &Kit, t: &Theme) -> (El, El) {
