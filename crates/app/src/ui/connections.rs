@@ -3,12 +3,14 @@
 //! - New Connection creation form with matched sliding segmented switcher (`Connection URL` | `Manual`)
 //! - Interruptible spring sheet presence transitions & tactile pointer-down `press_scale`.
 
-use rune::{col, el, icon, row, spacer, text, Color, Cursor, El, TextEdit, TextStyle, Transition};
+use rune::{
+    col, el, icon, row, spacer, text, BackdropBlur, Color, Cursor, El, TextEdit, TextStyle,
+    Transition,
+};
 use rune_kit::{
     Button, Callout, CalloutVariant, ControlSize, Kit, Select, SelectAppearance, TextInput,
 };
 
-use crate::ui::glass_compositor::{GLASS_MODAL_MARK, MODAL_SCRIM_MARK};
 use crate::ui::icons;
 use crate::ui::theme::{
     Theme, SPRING_PILL, SPRING_PRESS_DOWN, SPRING_PRESS_UP, SPRING_SHEET_ENTER, SPRING_SHEET_EXIT,
@@ -227,15 +229,14 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
 
     let mut modal_card = col()
         .key("connections-modal-card")
-        .mark(GLASS_MODAL_MARK)
         .w(520.0)
         .radius(t.radius_sheet)
         .continuous_corners()
         .clip_rounded(t.radius_sheet)
-        .fill(t.glass_tint_overlay)
-        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
-        .border(1.0, t.glass_rim)
-        .box_shadow(t.inset_top_highlight())
+        .backdrop_blur(BackdropBlur::new(28.0))
+        .fill(t.modal_bg)
+        .border(1.0, t.modal_rim)
+        .shadow(16.0, 40.0, t.modal_shadow)
         .padding(22.0)
         .gap(16.0)
         .role("dialog")
@@ -285,7 +286,6 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .child(
             el().key("connections-scrim")
-                .mark(MODAL_SCRIM_MARK)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .fill(t.scrim)
                 .transition(Transition::opacity())
@@ -307,7 +307,7 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
         );
 
     layer.push(overlay);
-    layer.extend(select_layer.into_iter().map(|el| el.mark(GLASS_MODAL_MARK)));
+    layer.extend(select_layer);
 }
 
 fn build_saved_picker(s: &PgnativeApp, k: &Kit, t: &Theme) -> (El, El) {
@@ -456,8 +456,6 @@ fn build_saved_picker(s: &PgnativeApp, k: &Kit, t: &Theme) -> (El, El) {
             app.connect_error = None;
         })
         .build(k)
-        .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
-        .shadow(4.0, 14.0, t.accent_shadow)
         .press_scale(0.97)
         .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
 
@@ -526,8 +524,8 @@ fn build_create_form(
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .radius(999.0)
                     .fill(t.content_elevated)
-                    .border(1.0, t.glass_rim)
-                    .shadow(2.0, 8.0, t.glass_outer_shadow)
+                    .border(1.0, t.border)
+                    .shadow(1.0, 4.0, t.glass_outer_shadow)
                     .matched("conn-mode-pill")
                     .matched_in_place()
                     .matched_motion(SPRING_PILL)
@@ -646,7 +644,7 @@ fn build_create_form(
                             .w(112.0)
                             .gap(5.0)
                             .child(field_label("Port", label_color))
-                            .child(port_input.radius(10.0).continuous_corners()),
+                            .child(port_input.radius(8.0).continuous_corners()),
                     ),
             )
             .child(
@@ -725,8 +723,6 @@ fn build_create_form(
         .skin(t.primary_button_skin(k))
         .on_press(|app: &mut PgnativeApp| app.connect_from_form())
         .build(k)
-        .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
-        .shadow(4.0, 14.0, t.accent_shadow)
         .press_scale(0.97)
         .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
 

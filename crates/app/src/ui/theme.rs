@@ -1,16 +1,16 @@
-//! Apple macOS Tahoe (Liquid Glass + HIG) design tokens, spring motion constants,
+//! Apple macOS Tahoe (HIG) design tokens, spring motion constants,
 //! and cached `rune-kit` theme bridge.
 //!
-//! Two-Layer Liquid Glass model:
+//! Two-Layer macOS Tahoe surface model:
 //! - Content layer (`content_bg`, `content_elevated`): opaque Apple grouped surfaces,
 //!   never glass, so SQL text and data grids stay crisp and high-contrast.
-//! - Floating Glass layer (`glass_regular_bg`, `glass_sidebar_bg`, `glass_rim`,
-//!   top-to-bottom specular sheen + `BackdropBlur`): sidebars, floating toolbar
-//!   capsule, modal sheets, and completion popovers.
+//! - Floating surface layer (`glass_sidebar_bg`, `glass_regular_bg`, `modal_bg`,
+//!   `BackdropBlur`): sidebars, floating toolbar pill cluster, modal sheets,
+//!   and completion popovers with crisp 1px hairlines.
 
 use std::sync::OnceLock;
 
-use rune::{Color, Shadow, Spring, TextStyle};
+use rune::{Color, Spring, TextStyle};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{
     ButtonMetrics, ButtonSkin, ButtonVariant, BySize, FieldMetrics, Kit, PaletteFocus, PaletteSeed,
@@ -33,36 +33,27 @@ pub const SPRING_PRESS_UP: Spring = Spring::new(0.28, 0.15);
 /// Pure Apple macOS Tahoe Liquid Glass + HIG design token set.
 #[derive(Debug, Clone)]
 pub struct Theme {
-    /// Luminous Apple macOS Tahoe outer canvas base (`#07090F` dark / `#E9EEF7` light).
+    /// Authentic macOS Tahoe outer window frame (`#111113` dark / `#E8E8ED` light).
     pub outer_bg: Color,
-    /// Ambient top-left atmospheric color pool (`#0F1E3A` dark / `#F8FAFF` light).
-    pub backdrop_top_left: Color,
-    /// Ambient bottom-right atmospheric color pool (`#1A1330` dark / `#DFE8F6` light).
-    pub backdrop_bottom_right: Color,
-    /// Subtle upper-center atmospheric tint so floating toolbar glass catches real refraction.
-    pub backdrop_glow: Color,
-    /// Opaque content layer (`#1C1C1E` dark / `#FFFFFF` light) — never glass.
+    /// Opaque main content card (`#1E1E21` dark / `#FFFFFF` light) — never glass.
     pub content_bg: Color,
-    /// Elevated opaque content surface (`#2C2C2E` dark / `#F9F9FB` light).
+    /// Elevated opaque content surface (`#26262A` dark / `#F9F9FB` light).
     pub content_elevated: Color,
-    /// Regular Liquid Glass fill (`rgba(44,44,48,0.72)` dark / `rgba(255,255,255,0.74)` light).
+    /// Floating Tahoe toolbar capsule fill (`rgba(40,40,44,0.84)` dark / `rgba(255,255,255,0.88)` light).
     pub glass_regular_bg: Color,
-    /// Lighter translucent tint overlaid on GPU-refracted Liquid Glass slabs so text stays
-    /// WCAG-AA legible without obscuring Snell's law refraction, chromatic rims, or caustics.
-    pub glass_tint_overlay: Color,
-    /// Sidebar Liquid Glass fill (`rgba(28,28,32,0.78)` dark / `rgba(246,246,250,0.80)` light).
+    /// Floating Tahoe sidebar fill (`#19191C` dark / `#F4F4F6` light).
     pub glass_sidebar_bg: Color,
-    /// Luminous 1px specular glass edge (`rgba(255,255,255,0.22)` dark / `rgba(255,255,255,0.92)` light).
+    /// Modal sheet & completion popover fill (`rgba(34,34,38,0.94)` dark / `rgba(255,255,255,0.96)` light).
+    pub modal_bg: Color,
+    /// 1px floating toolbar capsule hairline (`rgba(255,255,255,0.11)` dark / `rgba(0,0,0,0.08)` light).
     pub glass_rim: Color,
-    /// Top specular glass sheen stop.
-    pub glass_sheen_top: Color,
-    /// Bottom specular glass sheen stop.
-    pub glass_sheen_bottom: Color,
-    /// Subtle 1px inset top specular highlight for floating glass surfaces.
-    pub glass_inset_highlight: Color,
-    /// Outer rim shadow so glass capsules gleam on both light and dark surfaces.
+    /// 1px modal sheet & popover hairline (`rgba(255,255,255,0.12)` dark / `rgba(0,0,0,0.10)` light).
+    pub modal_rim: Color,
+    /// 1px sidebar border (`rgba(255,255,255,0.08)` dark / `rgba(0,0,0,0.07)` light).
+    pub sidebar_border: Color,
+    /// Subtle shadow for active segmented pill (`rgba(0,0,0,0.35)` dark / `rgba(0,0,0,0.06)` light).
     pub glass_outer_shadow: Color,
-    /// Apple `--fill-2` recessed control & field fill.
+    /// Apple `--fill-2` recessed control & field fill (`#2A2A2E` dark / `#ECECF0` light).
     pub field_bg: Color,
     /// Whisper-subtle zebra row surface inside the opaque results grid.
     pub row_stripe: Color,
@@ -72,23 +63,23 @@ pub struct Theme {
     pub hover_surface: Color,
     /// Neutral active toggle fill.
     pub active_toggle_bg: Color,
-    /// Apple separator hairline (`rgba(255,255,255,0.09)` dark / `rgba(60,60,67,0.12)` light).
+    /// Apple separator hairline (`rgba(255,255,255,0.08)` dark / `rgba(0,0,0,0.08)` light).
     pub border: Color,
     /// Dimmed backdrop scrim behind modal sheets.
     pub scrim: Color,
     /// Soft ambient shadow under floating cards and sidebars.
     pub card_shadow: Color,
-    /// Deep ambient shadow under Liquid Glass modal sheets and popovers.
+    /// Deep ambient shadow under modal sheets and popovers.
     pub modal_shadow: Color,
-    /// Primary label (`#FFFFFF` dark / `#000000` light).
+    /// Primary label (`#F5F5F7` dark / `#1D1D1F` light).
     pub text_primary: Color,
-    /// Secondary label (WCAG AA >= 4.5:1).
+    /// Secondary label (`#A1A1A6` dark / `#5E5E64` light).
     pub text_secondary: Color,
-    /// Tertiary/faint label (line numbers, hints, null markers).
+    /// Tertiary/faint label (`#76767C` dark / `#86868B` light).
     pub text_faint: Color,
     /// Apple System Blue accent (`#0A84FF` dark / `#007AFF` light).
     pub accent: Color,
-    /// Prominent button fill with >= 4.5:1 contrast against white ink (`#0974DF` / `#0071EC`).
+    /// Prominent button fill (`#007AFF`).
     pub accent_fill: Color,
     /// Accent hover tint.
     pub accent_hover: Color,
@@ -96,113 +87,101 @@ pub struct Theme {
     pub accent_text: Color,
     /// Translucent accent selection/badge tint.
     pub accent_dim: Color,
-    /// Soft accent glow under prominent CTA capsules.
-    pub accent_shadow: Color,
     /// Apple System Green (`#30D158` dark / `#28CD41` light).
     pub success: Color,
     /// Apple System Orange (`#FF9F0A` dark / `#FF9500` light).
     pub warn: Color,
     /// Apple System Red (`#FF453A` dark / `#FF3B30` light).
     pub danger: Color,
-    /// Inner row / input concentric corner radius (`10pt`).
+    /// Inner row / input concentric corner radius (`8pt`).
     pub radius_sm: f32,
-    /// Outer floating card / sidebar concentric corner radius (`18pt`).
+    /// Outer floating card / sidebar concentric corner radius (`14pt`).
     pub radius_card: f32,
-    /// Floating modal sheet concentric corner radius (`24pt`).
+    /// Floating modal sheet concentric corner radius (`20pt`).
     pub radius_sheet: f32,
     /// Whether this theme is dark mode.
     pub is_dark: bool,
 }
 
 impl Theme {
-    /// Pure Apple macOS Tahoe Dark theme.
+    /// Authentic macOS Tahoe Dark theme.
     #[must_use]
     pub fn dark() -> Self {
         Self {
-            outer_bg: Color::srgb_u8(7, 9, 15),
-            backdrop_top_left: Color::srgba_u8(15, 30, 58, 230),
-            backdrop_bottom_right: Color::srgba_u8(26, 19, 48, 215),
-            backdrop_glow: Color::srgba_u8(24, 48, 88, 128),
-            content_bg: Color::srgb_u8(24, 25, 30),
-            content_elevated: Color::srgb_u8(40, 42, 48),
-            glass_regular_bg: Color::srgba_u8(44, 44, 48, 184),
-            glass_tint_overlay: Color::srgba_u8(26, 28, 36, 118),
-            glass_sidebar_bg: Color::srgba_u8(24, 26, 34, 196),
-            glass_rim: Color::srgba_u8(255, 255, 255, 56),
-            glass_sheen_top: Color::srgba_u8(255, 255, 255, 28),
-            glass_sheen_bottom: Color::srgba_u8(255, 255, 255, 3),
-            glass_inset_highlight: Color::srgba_u8(255, 255, 255, 34),
-            glass_outer_shadow: Color::srgba_u8(0, 0, 0, 96),
-            field_bg: Color::srgba_u8(120, 120, 128, 66),
-            row_stripe: Color::srgb_u8(30, 31, 37),
+            outer_bg: Color::srgb_u8(17, 17, 19),
+            content_bg: Color::srgb_u8(30, 30, 33),
+            content_elevated: Color::srgb_u8(38, 38, 42),
+            glass_regular_bg: Color::srgba_u8(40, 40, 44, 214),
+            glass_sidebar_bg: Color::srgb_u8(25, 25, 28),
+            modal_bg: Color::srgba_u8(34, 34, 38, 240),
+            glass_rim: Color::srgba_u8(255, 255, 255, 28),
+            modal_rim: Color::srgba_u8(255, 255, 255, 31),
+            sidebar_border: Color::srgba_u8(255, 255, 255, 20),
+            glass_outer_shadow: Color::srgba_u8(0, 0, 0, 89),
+            field_bg: Color::srgb_u8(42, 42, 46),
+            row_stripe: Color::srgb_u8(34, 34, 38),
             row_selected: Color::srgba_u8(10, 132, 255, 46),
-            hover_surface: Color::srgba_u8(255, 255, 255, 20),
-            active_toggle_bg: Color::srgba_u8(255, 255, 255, 34),
-            border: Color::srgba_u8(255, 255, 255, 26),
-            scrim: Color::srgba_u8(4, 6, 12, 112),
-            card_shadow: Color::srgba_u8(0, 0, 0, 118),
-            modal_shadow: Color::srgba_u8(0, 0, 0, 148),
-            text_primary: Color::WHITE,
-            text_secondary: Color::srgba_u8(235, 235, 245, 178),
-            text_faint: Color::srgba_u8(235, 235, 245, 140),
+            hover_surface: Color::srgba_u8(255, 255, 255, 18),
+            active_toggle_bg: Color::srgba_u8(255, 255, 255, 32),
+            border: Color::srgba_u8(255, 255, 255, 20),
+            scrim: Color::srgba_u8(0, 0, 0, 143),
+            card_shadow: Color::srgba_u8(0, 0, 0, 89),
+            modal_shadow: Color::srgba_u8(0, 0, 0, 140),
+            text_primary: Color::srgb_u8(245, 245, 247),
+            text_secondary: Color::srgb_u8(161, 161, 166),
+            text_faint: Color::srgb_u8(118, 118, 124),
             accent: Color::srgb_u8(10, 132, 255),
-            accent_fill: Color::srgb_u8(9, 116, 223),
-            accent_hover: Color::srgb_u8(30, 138, 248),
+            accent_fill: Color::srgb_u8(0, 122, 255),
+            accent_hover: Color::srgb_u8(24, 136, 255),
             accent_text: Color::srgb_u8(63, 158, 255),
             accent_dim: Color::srgba_u8(10, 132, 255, 46),
-            accent_shadow: Color::srgba_u8(10, 132, 255, 68),
             success: Color::srgb_u8(48, 209, 88),
             warn: Color::srgb_u8(255, 159, 10),
             danger: Color::srgb_u8(255, 69, 58),
-            radius_sm: 10.0,
-            radius_card: 18.0,
-            radius_sheet: 24.0,
+            radius_sm: 8.0,
+            radius_card: 14.0,
+            radius_sheet: 20.0,
             is_dark: true,
         }
     }
 
-    /// Pure Apple macOS Tahoe Light theme.
+    /// Authentic macOS Tahoe Light theme.
     #[must_use]
     pub fn light() -> Self {
         Self {
-            outer_bg: Color::srgb_u8(233, 238, 247),
-            backdrop_top_left: Color::srgba_u8(248, 250, 255, 240),
-            backdrop_bottom_right: Color::srgba_u8(216, 228, 246, 230),
-            backdrop_glow: Color::srgba_u8(204, 222, 248, 165),
+            outer_bg: Color::srgb_u8(232, 232, 237),
             content_bg: Color::WHITE,
-            content_elevated: Color::srgb_u8(247, 249, 252),
-            glass_regular_bg: Color::srgba_u8(255, 255, 255, 189),
-            glass_tint_overlay: Color::srgba_u8(255, 255, 255, 128),
-            glass_sidebar_bg: Color::srgba_u8(246, 248, 253, 198),
-            glass_rim: Color::srgba_u8(255, 255, 255, 235),
-            glass_sheen_top: Color::srgba_u8(255, 255, 255, 140),
-            glass_sheen_bottom: Color::srgba_u8(255, 255, 255, 13),
-            glass_inset_highlight: Color::srgba_u8(255, 255, 255, 210),
-            glass_outer_shadow: Color::srgba_u8(0, 0, 0, 20),
-            field_bg: Color::srgba_u8(120, 120, 128, 34),
-            row_stripe: Color::srgb_u8(247, 249, 252),
+            content_elevated: Color::WHITE,
+            glass_regular_bg: Color::srgba_u8(255, 255, 255, 224),
+            glass_sidebar_bg: Color::srgb_u8(244, 244, 246),
+            modal_bg: Color::srgba_u8(255, 255, 255, 245),
+            glass_rim: Color::srgba_u8(0, 0, 0, 20),
+            modal_rim: Color::srgba_u8(0, 0, 0, 26),
+            sidebar_border: Color::srgba_u8(0, 0, 0, 18),
+            glass_outer_shadow: Color::srgba_u8(0, 0, 0, 15),
+            field_bg: Color::srgb_u8(236, 236, 240),
+            row_stripe: Color::srgb_u8(248, 248, 250),
             row_selected: Color::srgba_u8(0, 122, 255, 31),
-            hover_surface: Color::srgba_u8(60, 60, 67, 16),
-            active_toggle_bg: Color::srgba_u8(60, 60, 67, 28),
-            border: Color::srgba_u8(60, 60, 67, 34),
-            scrim: Color::srgba_u8(15, 23, 42, 46),
-            card_shadow: Color::srgba_u8(15, 23, 42, 22),
-            modal_shadow: Color::srgba_u8(15, 23, 42, 44),
-            text_primary: Color::BLACK,
-            text_secondary: Color::srgba_u8(60, 60, 67, 194),
-            text_faint: Color::srgba_u8(60, 60, 67, 154),
+            hover_surface: Color::srgba_u8(0, 0, 0, 12),
+            active_toggle_bg: Color::srgba_u8(0, 0, 0, 22),
+            border: Color::srgba_u8(0, 0, 0, 20),
+            scrim: Color::srgba_u8(0, 0, 0, 71),
+            card_shadow: Color::srgba_u8(0, 0, 0, 15),
+            modal_shadow: Color::srgba_u8(0, 0, 0, 46),
+            text_primary: Color::srgb_u8(29, 29, 31),
+            text_secondary: Color::srgb_u8(94, 94, 100),
+            text_faint: Color::srgb_u8(134, 134, 139),
             accent: Color::srgb_u8(0, 122, 255),
-            accent_fill: Color::srgb_u8(0, 113, 236),
-            accent_hover: Color::srgb_u8(0, 102, 214),
+            accent_fill: Color::srgb_u8(0, 122, 255),
+            accent_hover: Color::srgb_u8(0, 108, 228),
             accent_text: Color::srgb_u8(0, 98, 206),
             accent_dim: Color::srgba_u8(0, 122, 255, 31),
-            accent_shadow: Color::srgba_u8(0, 122, 255, 48),
             success: Color::srgb_u8(40, 205, 65),
             warn: Color::srgb_u8(255, 149, 0),
             danger: Color::srgb_u8(255, 59, 48),
-            radius_sm: 10.0,
-            radius_card: 18.0,
-            radius_sheet: 24.0,
+            radius_sm: 8.0,
+            radius_card: 14.0,
+            radius_sheet: 20.0,
             is_dark: false,
         }
     }
@@ -217,21 +196,8 @@ impl Theme {
         }
     }
 
-    /// Subtle 1px inset top specular highlight for floating Liquid Glass surfaces.
-    #[must_use]
-    pub fn inset_top_highlight(&self) -> Shadow {
-        Shadow {
-            x: 0.0,
-            y: 1.0,
-            blur: 0.0,
-            spread: 0.0,
-            color: self.glass_inset_highlight,
-            inset: true,
-        }
-    }
-
     /// Build a `rune-kit` [`Kit`] aligned with Apple macOS Tahoe HIG surfaces,
-    /// `10pt` continuous-corner inputs, capsule buttons, and `13pt` mono editor metrics.
+    /// `8pt` continuous-corner inputs, capsule buttons, and `13pt` mono editor metrics.
     #[must_use]
     pub fn kit(&self) -> Kit {
         let mut k = Kit::from_palette_focus(
@@ -277,7 +243,7 @@ impl Theme {
             height: 34.0,
             large_height: 38.0,
             padding_x: 12.0,
-            radius: 10.0,
+            radius: 8.0,
             ..field
         });
 

@@ -1,8 +1,6 @@
 //! Floating Apple Liquid Glass right-hand Query History sidebar backed by FTS search.
 
-use rune::{
-    col, el, row, spacer, text, BackdropBlur, Color, Cursor, El, ScrollSpec, Span, TextStyle,
-};
+use rune::{col, el, row, spacer, text, Color, Cursor, El, ScrollSpec, Span, TextStyle};
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Kit, TextInput};
 
@@ -172,12 +170,9 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
         .radius(t.radius_card)
         .continuous_corners()
         .clip_rounded(t.radius_card)
-        .backdrop_blur(BackdropBlur::new(24.0))
         .fill(t.glass_sidebar_bg)
-        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
-        .border(1.0, t.glass_rim)
-        .shadow(6.0, 24.0, t.card_shadow)
-        .box_shadow(t.inset_top_highlight())
+        .border(1.0, t.sidebar_border)
+        .shadow(4.0, 16.0, t.card_shadow)
         .child(header)
         .child(search)
         .child(

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use pgnative_results::store::StoreState;
 use pgnative_results::value::{CellValue, Row};
 use pgnative_results::viewport::ViewportState;
-use rune::{col, el, row, spacer, text, Align, Color, Cursor, El, GrowthSpec, TextStyle};
+use rune::{col, el, row, spacer, text, Align, Cursor, El, GrowthSpec, TextStyle};
 use rune_kit::{Button, ButtonVariant, Callout, CalloutVariant, ControlSize, Kit, ScrollBar};
 
 use crate::ui::icons;
@@ -136,8 +136,6 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
                     })
                     .build(k)
                     .radius(999.0)
-                    .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
-                    .shadow(4.0, 14.0, t.accent_shadow)
                     .press_scale(0.97)
                     .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
             )

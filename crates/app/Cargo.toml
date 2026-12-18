@@ -24,8 +24,6 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 rune = { workspace = true }
 rune-kit = { workspace = true }
-rune-light = { workspace = true }
-rune-gpu = { workspace = true }
 rusqlite = { workspace = true }
 directories = { workspace = true }
 secrecy = { workspace = true }

@@ -2025,9 +2025,7 @@ dependencies = [
  "pgnative-schema",
  "pgnative-storage",
  "rune",
- "rune-gpu",
  "rune-kit",
- "rune-light",
  "rusqlite",
  "rustls",
  "secrecy",
@@ -2798,16 +2796,6 @@ dependencies = [
 name = "rune-layout"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=7fca48d6336c57deee185f34d11bdedbe36d8d48#7fca48d6336c57deee185f34d11bdedbe36d8d48"
-
-[[package]]
-name = "rune-light"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=7fca48d6336c57deee185f34d11bdedbe36d8d48#7fca48d6336c57deee185f34d11bdedbe36d8d48"
-dependencies = [
- "bytemuck",
- "rune-gpu",
- "rune-staging",
-]
 
 [[package]]
 name = "rune-media-av"

@@ -3,9 +3,7 @@
 use pgnative_schema::model::relation::Relation;
 use pgnative_schema::model::types::{Nullability, RelationKind};
 use pgnative_schema::model::SchemaModel;
-use rune::{
-    col, el, icon, row, spacer, text, BackdropBlur, Color, Cursor, El, ScrollSpec, TextStyle, Tx,
-};
+use rune::{col, el, icon, row, spacer, text, Color, Cursor, El, ScrollSpec, TextStyle, Tx};
 use rune_kit::{Collapsible, ControlSize, Kit, TextInput};
 
 use crate::ui::icons;
@@ -187,12 +185,9 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
         .radius(t.radius_card)
         .continuous_corners()
         .clip_rounded(t.radius_card)
-        .backdrop_blur(BackdropBlur::new(24.0))
         .fill(t.glass_sidebar_bg)
-        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
-        .border(1.0, t.glass_rim)
-        .shadow(6.0, 24.0, t.card_shadow)
-        .box_shadow(t.inset_top_highlight())
+        .border(1.0, t.sidebar_border)
+        .shadow(4.0, 16.0, t.card_shadow)
         .child(header)
         .child(search_bar)
         .child(

@@ -20,8 +20,8 @@ use pgnative_results::viewport::ViewportState;
 use pgnative_schema::completion::CompletionEngine;
 use pgnative_schema::model::SchemaModel;
 use rune::{
-    col, el, icon, row, spacer, text, App, AppSpec, Color, ColorScheme, Cursor, Cx, El, Key,
-    KeyEvent, TextEdit, TextStyle, Transition, Tx, Waker,
+    col, el, icon, row, spacer, text, App, AppSpec, BackdropBlur, Color, ColorScheme, Cursor, Cx,
+    El, Key, KeyEvent, TextEdit, TextStyle, Transition, Tx, Waker,
 };
 use rune_kit::{root, Button, ControlSize};
 use secrecy::SecretString;
@@ -1269,23 +1269,18 @@ impl PgnativeApp {
         let is_connected = self.active_connection.is_some();
         let show_close = self.tab_order.len() > 1;
 
-        let mut capsule = row()
-            .key("workspace-header-capsule")
-            .mark(crate::ui::glass_compositor::GLASS_TOOLBAR_MARK)
+        let mut header = row()
+            .key("workspace-header")
             .w_full()
-            .h(44.0)
-            .px(8.0)
+            .h(48.0)
+            .px(14.0)
             .gap(8.0)
             .center_y()
-            .radius(999.0)
-            .clip_rounded(999.0)
-            .fill(t.glass_tint_overlay)
-            .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
-            .border(1.0, t.glass_rim)
-            .box_shadow(t.inset_top_highlight());
+            .fill(t.content_bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border);
 
         if !self.explorer_open {
-            capsule = capsule.child(
+            header = header.child(
                 row()
                     .key("reopen-explorer-btn")
                     .size(30.0, 30.0)
@@ -1352,8 +1347,8 @@ impl PgnativeApp {
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                         .radius(999.0)
                         .fill(t.content_elevated)
-                        .border(1.0, t.glass_rim)
-                        .shadow(2.0, 8.0, t.glass_outer_shadow)
+                        .border(1.0, t.border)
+                        .shadow(1.0, 4.0, t.glass_outer_shadow)
                         .matched("active-tab-pill")
                         .matched_in_place()
                         .matched_motion(SPRING_PILL)
@@ -1442,17 +1437,16 @@ impl PgnativeApp {
 
         let status_pill = row()
             .key("conn-status-pill")
-            .h(30.0)
-            .px(12.0)
+            .h(28.0)
+            .px(11.0)
             .gap(7.0)
             .center_y()
             .radius(999.0)
             .fill(if self.connections_open {
                 t.active_toggle_bg
             } else {
-                t.field_bg
+                Color::TRANSPARENT
             })
-            .border(1.0, t.border)
             .hover_fill(if self.connections_open {
                 t.active_toggle_bg
             } else {
@@ -1489,13 +1483,22 @@ impl PgnativeApp {
             )
             .child(icon(chevron_icon, 12.0).color(t.text_faint).a11y_hidden());
 
-        capsule = capsule
-            .child(tab_capsule)
-            .child(spacer())
+        let mut right_cluster = row()
+            .key("workspace-header-capsule")
+            .h(36.0)
+            .px(4.0)
+            .gap(4.0)
+            .center_y()
+            .radius(999.0)
+            .clip_rounded(999.0)
+            .backdrop_blur(BackdropBlur::new(20.0))
+            .fill(t.glass_regular_bg)
+            .border(1.0, t.glass_rim)
+            .shadow(2.0, 8.0, t.card_shadow)
             .child(status_pill);
 
         if let Some((badge_label, badge_color)) = self.tx_badge(t) {
-            capsule = capsule.child(
+            right_cluster = right_cluster.child(
                 row()
                     .key("tx-badge")
                     .h(26.0)
@@ -1522,13 +1525,13 @@ impl PgnativeApp {
         // Circular icon-only buttons: Refresh (F5) & History toggle
         let mut refresh_btn = row()
             .key("header-refresh-btn")
-            .size(30.0, 30.0)
+            .size(28.0, 28.0)
             .radius(999.0)
             .center()
             .role("button")
             .label("Refresh schema (F5)")
             .child(
-                icon(&crate::ui::icons::REFRESH, 14.5)
+                icon(&crate::ui::icons::REFRESH, 14.0)
                     .color(if is_connected {
                         t.text_secondary
                     } else {
@@ -1553,7 +1556,7 @@ impl PgnativeApp {
 
         let history_btn = row()
             .key("header-history-btn")
-            .size(30.0, 30.0)
+            .size(28.0, 28.0)
             .radius(999.0)
             .center()
             .fill(if self.history_open {
@@ -1577,7 +1580,7 @@ impl PgnativeApp {
                 app.history_open = !app.history_open;
             })
             .child(
-                icon(&crate::ui::icons::SIDEBAR_RIGHT, 14.5)
+                icon(&crate::ui::icons::SIDEBAR_RIGHT, 14.0)
                     .color(if self.history_open {
                         t.text_primary
                     } else {
@@ -1586,15 +1589,12 @@ impl PgnativeApp {
                     .a11y_hidden(),
             );
 
-        capsule = capsule.child(refresh_btn).child(history_btn);
+        right_cluster = right_cluster.child(refresh_btn).child(history_btn);
 
-        col()
-            .key("workspace-header")
-            .w_full()
-            .padding(10.0)
-            .pb(4.0)
-            .fill(t.content_bg)
-            .child(capsule)
+        header
+            .child(tab_capsule)
+            .child(spacer())
+            .child(right_cluster)
     }
 
     fn push_tx_disconnect_modal(
@@ -1618,8 +1618,6 @@ impl PgnativeApp {
                             .send_command(AppCommand::ResolveTransaction { id, commit: true });
                     })
                     .build(k)
-                    .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
-                    .shadow(4.0, 14.0, t.accent_shadow)
                     .press_scale(0.97)
                     .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
             )
@@ -1650,15 +1648,14 @@ impl PgnativeApp {
 
         let modal_card = col()
             .key("tx-disconnect-dialog")
-            .mark(crate::ui::glass_compositor::GLASS_MODAL_MARK)
             .w(500.0)
             .radius(t.radius_sheet)
             .continuous_corners()
             .clip_rounded(t.radius_sheet)
-            .fill(t.glass_tint_overlay)
-            .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
-            .border(1.0, t.glass_rim)
-            .box_shadow(t.inset_top_highlight())
+            .backdrop_blur(BackdropBlur::new(28.0))
+            .fill(t.modal_bg)
+            .border(1.0, t.modal_rim)
+            .shadow(16.0, 40.0, t.modal_shadow)
             .padding(22.0)
             .gap(14.0)
             .role("alertdialog")
@@ -1690,7 +1687,6 @@ impl PgnativeApp {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .child(
                 el().key("tx-disconnect-scrim")
-                    .mark(crate::ui::glass_compositor::MODAL_SCRIM_MARK)
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(t.scrim)
                     .transition(Transition::opacity())
@@ -1756,7 +1752,7 @@ impl PgnativeApp {
             .clip_rounded(t.radius_card)
             .fill(t.content_bg)
             .border(1.0, t.border)
-            .shadow(6.0, 24.0, t.card_shadow)
+            .shadow(4.0, 16.0, t.card_shadow)
             .child(s.build_workspace_header(&t))
             .child(crate::ui::editor::view_editor(s, k, &mut layer))
             .child(results_view);
@@ -1818,7 +1814,6 @@ impl PgnativeApp {
             .w_full()
             .h_full()
             .fill(t.outer_bg)
-            .gradient(t.backdrop_top_left, t.backdrop_bottom_right)
             .child(shell);
 
         if s.connections_open {
@@ -2354,13 +2349,10 @@ pub fn app_spec() -> AppSpec<PgnativeApp> {
     }
 }
 
-/// Build the configured Rune [`App`] with the GPU Liquid Glass compositor attached.
+/// Build the configured Rune [`App`] for pgNative.
 #[must_use]
 pub fn app() -> App<PgnativeApp> {
-    App::new(app_spec())
-        .srgb_blend(false)
-        .compositor(crate::ui::glass_compositor::LiquidGlassCompositor::default())
-        .on_key_capture(handle_key_capture)
+    App::new(app_spec()).on_key_capture(handle_key_capture)
 }
 
 /// Launch the native Rune desktop application.

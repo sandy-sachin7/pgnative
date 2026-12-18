@@ -9,8 +9,6 @@ pub mod connections;
 pub mod editor;
 /// Schema tree explorer.
 pub mod explorer;
-/// Real GPU-refracting Apple Liquid Glass compositor.
-pub mod glass_compositor;
 /// Query history panel.
 pub mod history_panel;
 /// Crisp geometric vector icons.

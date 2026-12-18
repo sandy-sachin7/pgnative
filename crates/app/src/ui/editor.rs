@@ -11,12 +11,12 @@ use pgnative_schema::completion::{
 };
 use pgnative_schema::model::types::RelationId;
 use rune::{
-    col, row, spacer, text, Align, Color, Cursor, El, Span, TextEdit, TextStyle, Transition,
+    col, row, spacer, text, Align, BackdropBlur, Color, Cursor, El, Span, TextEdit, TextStyle,
+    Transition,
 };
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 
-use crate::ui::glass_compositor::GLASS_POPOVER_MARK;
 use crate::ui::icons;
 use crate::ui::theme::{Theme, SPRING_PILL, SPRING_PRESS_DOWN, SPRING_PRESS_UP, SPRING_SHEET_EXIT};
 use crate::PgnativeApp;
@@ -294,7 +294,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let is_running = s.active_query.is_some();
     let is_connected = s.active_connection.is_some();
 
-    let mut run_btn = Button::new("Run")
+    let run_btn = Button::new("Run")
         .control_size(ControlSize::Regular)
         .icon(&icons::PLAY)
         .skin(t.primary_button_skin(k))
@@ -305,13 +305,8 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         .h(34.0)
         .px(18.0)
         .radius(999.0)
-        .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
         .press_scale(0.97)
         .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
-
-    if is_connected {
-        run_btn = run_btn.shadow(4.0, 14.0, t.accent_shadow);
-    }
 
     let cancel_btn = if is_running {
         Button::new("Cancel")
@@ -393,16 +388,15 @@ fn build_completion_popup(s: &PgnativeApp, t: &Theme, tab: &EditorTab) -> Option
 
     let mut box_el = col()
         .key("completion-popup")
-        .mark(GLASS_POPOVER_MARK)
         .w_full()
         .max_w(360.0)
         .radius(14.0)
         .continuous_corners()
         .clip_rounded(14.0)
-        .fill(t.glass_tint_overlay)
-        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
-        .border(1.0, t.glass_rim)
-        .box_shadow(t.inset_top_highlight())
+        .backdrop_blur(BackdropBlur::new(28.0))
+        .fill(t.modal_bg)
+        .border(1.0, t.modal_rim)
+        .shadow(16.0, 40.0, t.modal_shadow)
         .padding(6.0)
         .gap(2.0)
         .transition(Transition::opacity().combined(Transition::scale(0.96)))
