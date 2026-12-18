@@ -19,8 +19,8 @@ use pgnative_results::viewport::ViewportState;
 use pgnative_schema::completion::CompletionEngine;
 use pgnative_schema::model::SchemaModel;
 use rune::{
-    col, el, row, spacer, text, App, AppSpec, Color, ColorScheme, Cx, El, Key, KeyEvent, TextEdit,
-    TextStyle, Tx, Waker,
+    col, el, icon, row, spacer, text, App, AppSpec, Color, ColorScheme, Cursor, Cx, El, Key,
+    KeyEvent, TextEdit, TextStyle, Tx, Waker,
 };
 use rune_kit::{root, Button, ButtonVariant, ControlSize, Dialog};
 use secrecy::SecretString;
@@ -561,8 +561,12 @@ pub struct PgnativeApp {
     pub connection_edits: crate::ui::connections::ConnectionFormEdits,
     /// Whether the bottom connections drawer is open.
     pub connections_open: bool,
+    /// Whether the left schema explorer sidebar is visible.
+    pub explorer_open: bool,
     /// Whether the right history panel is visible.
     pub history_open: bool,
+    /// Currently selected 0-based row index in the results grid.
+    pub selected_row: Option<usize>,
     /// Last connection error, shown inline in the connections drawer.
     pub connect_error: Option<String>,
     /// Last query or transaction error, shown above the results grid.
@@ -630,7 +634,9 @@ impl PgnativeApp {
             connection_form,
             connection_edits,
             connections_open: false,
+            explorer_open: true,
             history_open: true,
+            selected_row: None,
             connect_error: None,
             query_error: None,
             active_connection: None,
@@ -758,6 +764,7 @@ impl PgnativeApp {
                     self.active_query = Some(query_id);
                     self.last_completed_query = None;
                     self.query_error = None;
+                    self.selected_row = None;
                 }
                 AppEvent::QueryFinished {
                     query_id, success, ..
@@ -827,12 +834,40 @@ impl PgnativeApp {
 
     /// Create and focus a new SQL editor tab.
     pub fn create_new_tab(&mut self) {
-        let id = format!("tab-{}", self.tab_order.len() + 1);
+        let mut next_num = self.tab_order.len() + 1;
+        while self.editor_tabs.contains_key(&format!("tab-{next_num}")) {
+            next_num += 1;
+        }
+        let id = format!("tab-{next_num}");
         self.editor_tabs
             .insert(id.clone(), crate::ui::editor::EditorTab::new(id.clone()));
         self.tab_order.push(id.clone());
         self.active_tab = Some(id.clone());
         self.ui_state.active_tab = Some(id);
+    }
+
+    /// Close an editor tab when more than one tab is open, switching focus to an adjacent tab.
+    pub fn close_tab(&mut self, tab_id: &str) {
+        if self.tab_order.len() <= 1 {
+            return;
+        }
+        let Some(pos) = self.tab_order.iter().position(|id| id == tab_id) else {
+            return;
+        };
+        self.tab_order.remove(pos);
+        self.editor_tabs.remove(tab_id);
+        if self.active_tab.as_deref() == Some(tab_id) {
+            let next_idx = pos.min(self.tab_order.len().saturating_sub(1));
+            let next_id = self.tab_order.get(next_idx).cloned();
+            self.active_tab.clone_from(&next_id);
+            self.ui_state.active_tab = next_id;
+        }
+    }
+
+    /// Load a quick preview query for `schema.relation` into the active tab and run it if connected.
+    pub fn quick_select_relation(&mut self, schema: &str, relation: &str) {
+        let sql = format!("SELECT *\nFROM {schema}.{relation}\nLIMIT 50;");
+        self.load_history_entry(&sql);
     }
 
     /// Sync active tab text/caret and debounce SQLite persistence off the UI thread.
@@ -885,6 +920,7 @@ impl PgnativeApp {
             self.query_error = Some("Not connected. Open Connections to connect first.".into());
             return;
         };
+        self.selected_row = None;
         self.controller.send_command(AppCommand::Execute {
             tab: tab.id.clone(),
             sql: tab.content.clone(),
@@ -1019,36 +1055,99 @@ impl PgnativeApp {
         let k = t.kit();
         let mut layer: Vec<El> = Vec::new();
 
-        // Top toolbar
-        let conn_dot_color = if s.active_connection.is_some() {
+        // Top command bar
+        let is_connected = s.active_connection.is_some();
+        let conn_dot_color = if is_connected {
             t.success
         } else {
             t.text_faint
         };
-        let conn_name = s
-            .active_connection_name
-            .as_deref()
-            .unwrap_or("Not connected");
+        let conn_name = if is_connected {
+            s.active_connection_name.as_deref().unwrap_or("Connected")
+        } else {
+            "Connect..."
+        };
+        let chevron_icon = if s.connections_open {
+            &crate::ui::icons::CHEVRON_UP
+        } else {
+            &crate::ui::icons::CHEVRON_DOWN
+        };
 
         let status_pill = row()
             .key("conn-status-pill")
+            .h(28.0)
             .px(10.0)
-            .py(4.0)
-            .gap(6.0)
+            .gap(7.0)
             .center_y()
             .radius(999.0)
-            .fill(t.elevated)
-            .border(1.0, t.border)
+            .fill(if s.connections_open {
+                t.accent_dim
+            } else {
+                t.elevated
+            })
+            .hover_fill(if s.connections_open {
+                t.accent_dim
+            } else {
+                t.hover_surface
+            })
+            .border(
+                1.0,
+                if s.connections_open {
+                    t.accent
+                } else {
+                    t.border
+                },
+            )
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .a11y_selected(s.connections_open)
+            .label(format!("Connection: {conn_name}"))
+            .hit()
+            .on_press(|app: &mut Self| {
+                app.connections_open = !app.connections_open;
+            })
             .child(
-                el().size(8.0, 8.0)
-                    .radius(4.0)
+                icon(&crate::ui::icons::DATABASE, 14.0)
+                    .color(if is_connected { t.accent } else { t.text_faint })
+                    .a11y_hidden(),
+            )
+            .child(
+                el().size(7.0, 7.0)
+                    .radius(3.5)
                     .fill(conn_dot_color)
                     .a11y_hidden(),
             )
             .child(
                 text(conn_name)
-                    .font(TextStyle::new(11.5, 500.0).lh(16.0))
-                    .color(t.text_secondary),
+                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                    .color(if is_connected {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    }),
+            )
+            .child(icon(chevron_icon, 12.0).color(t.text_faint).a11y_hidden());
+
+        let brand = row()
+            .key("brand-mark")
+            .gap(7.0)
+            .center_y()
+            .child(
+                row()
+                    .size(22.0, 22.0)
+                    .radius(5.0)
+                    .center()
+                    .fill(t.accent_dim)
+                    .child(
+                        icon(&crate::ui::icons::DATABASE, 13.0)
+                            .color(t.accent)
+                            .a11y_hidden(),
+                    ),
+            )
+            .child(
+                text("pgNative")
+                    .font(TextStyle::new(13.5, 700.0).lh(18.0))
+                    .color(t.text_primary),
             );
 
         let mut top_bar = row()
@@ -1056,56 +1155,77 @@ impl PgnativeApp {
             .w_full()
             .h(44.0)
             .px(12.0)
-            .gap(8.0)
+            .gap(10.0)
             .center_y()
             .fill(t.panel)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(
-                text("pgNative")
-                    .font(TextStyle::new(14.5, 700.0).lh(20.0))
-                    .color(t.text_primary),
-            )
+            .child(brand)
+            .child(el().w(1.0).h(16.0).fill(t.border).a11y_hidden())
             .child(status_pill);
 
         if let Some((badge_label, badge_color)) = s.tx_badge(&t) {
             top_bar = top_bar.child(
                 row()
                     .key("tx-badge")
+                    .h(24.0)
                     .px(8.0)
-                    .py(3.0)
                     .gap(5.0)
                     .center_y()
                     .radius(999.0)
                     .fill(badge_color.alpha(0.16))
-                    .border(1.0, badge_color)
+                    .border(1.0, badge_color.alpha(0.75))
                     .child(
-                        el().size(7.0, 7.0)
-                            .radius(3.5)
+                        el().size(6.0, 6.0)
+                            .radius(3.0)
                             .fill(badge_color)
                             .a11y_hidden(),
                     )
                     .child(
                         text(badge_label)
-                            .font(TextStyle::new(11.0, 700.0).lh(14.0))
+                            .font(TextStyle::new(11.0, 700.0).mono().lh(14.0))
                             .color(badge_color),
                     ),
             );
         }
 
         let theme_label = if t.is_dark { "Light" } else { "Dark" };
+        let theme_icon = if t.is_dark {
+            &crate::ui::icons::SUN
+        } else {
+            &crate::ui::icons::MOON
+        };
+
         top_bar = top_bar
+            .child(spacer())
             .child(
-                Button::new("New Tab")
+                Button::new("Explorer")
                     .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Outline)
-                    .on_press(|app: &mut Self| app.create_new_tab())
+                    .icon(&crate::ui::icons::SIDEBAR_LEFT)
+                    .skin(t.toolbar_toggle_skin(&k, s.explorer_open))
+                    .pressed(s.explorer_open)
+                    .on_press(|app: &mut Self| {
+                        app.explorer_open = !app.explorer_open;
+                    })
                     .build(&k),
             )
             .child(
-                Button::new("Refresh Schema")
+                Button::new("History")
                     .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Outline)
-                    .disabled(s.active_connection.is_none())
+                    .icon(&crate::ui::icons::SIDEBAR_RIGHT)
+                    .skin(t.toolbar_toggle_skin(&k, s.history_open))
+                    .pressed(s.history_open)
+                    .on_press(|app: &mut Self| {
+                        app.history_open = !app.history_open;
+                    })
+                    .build(&k),
+            )
+            .child(el().w(1.0).h(16.0).fill(t.border).a11y_hidden())
+            .child(
+                Button::new("Refresh")
+                    .control_size(ControlSize::Small)
+                    .icon(&crate::ui::icons::REFRESH)
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(!is_connected)
                     .shortcut("F5")
                     .on_press(|app: &mut Self| {
                         if let Some(id) = app.active_connection {
@@ -1115,36 +1235,21 @@ impl PgnativeApp {
                     })
                     .build(&k),
             )
-            .child(spacer())
-            .child(
-                Button::new("Connections")
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Outline)
-                    .pressed(s.connections_open)
-                    .on_press(|app: &mut Self| {
-                        app.connections_open = !app.connections_open;
-                    })
-                    .build(&k),
-            )
-            .child(
-                Button::new("History")
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Outline)
-                    .pressed(s.history_open)
-                    .on_press(|app: &mut Self| {
-                        app.history_open = !app.history_open;
-                    })
-                    .build(&k),
-            )
             .child(
                 Button::new(theme_label)
                     .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Outline)
+                    .icon(theme_icon)
+                    .variant(ButtonVariant::Ghost)
                     .on_press(|app: &mut Self, tx: &mut Tx| app.toggle_theme(tx))
                     .build(&k),
             );
 
-        // Main horizontal workspace: Explorer | Editor + Results | Optional History
+        // Main horizontal workspace: Optional Explorer | Editor + Results | Optional History
+        let (win_w, _) = cx.window_size();
+        let sidebars_w = (if s.explorer_open { 257.0 } else { 0.0 })
+            + (if s.history_open { 273.0 } else { 0.0 });
+        let center_min_w = (win_w - sidebars_w).max(0.0);
+
         let center_col = col()
             .key("center-workspace")
             .grow(1.0)
@@ -1153,7 +1258,7 @@ impl PgnativeApp {
             .h_full()
             .min_h(0.0)
             .child(crate::ui::editor::view_editor(s, &k, &mut layer))
-            .child(crate::ui::results::view_results(s, &k));
+            .child(crate::ui::results::view_results(s, &k, center_min_w));
 
         let v_divider = |key: &'static str| el().key(key).w(1.0).h_full().fill(t.border);
 
@@ -1162,10 +1267,15 @@ impl PgnativeApp {
             .w_full()
             .grow(1.0)
             .shrink()
-            .min_h(0.0)
-            .child(crate::ui::explorer::view_explorer(s, &k))
-            .child(v_divider("div-left"))
-            .child(center_col);
+            .min_h(0.0);
+
+        if s.explorer_open {
+            main_row = main_row
+                .child(crate::ui::explorer::view_explorer(s, &k))
+                .child(v_divider("div-left"));
+        }
+
+        main_row = main_row.child(center_col);
 
         if s.history_open {
             main_row = main_row
@@ -1516,6 +1626,7 @@ fn scene_empty(_s: &mut PgnativeApp) {}
 
 fn scene_connected(s: &mut PgnativeApp) {
     let _ = populate_connected_state(s);
+    s.selected_row = Some(1);
 }
 
 fn scene_completions(s: &mut PgnativeApp) {

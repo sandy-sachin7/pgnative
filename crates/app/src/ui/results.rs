@@ -6,13 +6,15 @@ use std::rc::Rc;
 use pgnative_results::store::StoreState;
 use pgnative_results::value::{CellValue, Row};
 use pgnative_results::viewport::ViewportState;
-use rune::{col, row, spacer, text, Align, El, GrowthSpec, TextStyle};
+use rune::{col, el, icon, row, spacer, text, Align, Cursor, El, GrowthSpec, TextStyle};
 use rune_kit::{Button, ButtonVariant, Callout, CalloutVariant, ControlSize, Kit, ScrollBar};
 
+use crate::ui::icons;
+use crate::ui::theme::Theme;
 use crate::{AppCommand, ExportFormat, PgnativeApp};
 
 const GUTTER_WIDTH: f32 = 44.0;
-const ROW_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: f32 = 28.0;
 
 fn column_width(header: &str, sample: Option<&CellValue>) -> f32 {
     let base: f32 = match sample {
@@ -24,13 +26,13 @@ fn column_width(header: &str, sample: Option<&CellValue>) -> f32 {
             | CellValue::Float(_)
             | CellValue::Double(_)
             | CellValue::Numeric(_),
-        ) => 92.0,
+        ) => 96.0,
         Some(
             CellValue::Date(_)
             | CellValue::Time(_)
             | CellValue::Timestamp(_)
             | CellValue::TimestampTz(_),
-        ) => 160.0,
+        ) => 164.0,
         Some(CellValue::Uuid(_)) => 220.0,
         Some(
             CellValue::Text(b)
@@ -45,22 +47,22 @@ fn column_width(header: &str, sample: Option<&CellValue>) -> f32 {
                 || header.contains("name")
                 || header.contains("url")
             {
-                175.0
+                184.0
             } else {
-                140.0
+                144.0
             }
         }
         Some(CellValue::Null | CellValue::Bytea(_)) | None => {
             if header.contains("email") || header.contains("name") {
-                175.0
+                184.0
             } else {
-                130.0
+                132.0
             }
         }
     };
     #[allow(clippy::cast_precision_loss)]
-    let header_min = (header.len() as f32) * 8.0 + 24.0;
-    base.max(header_min).clamp(72.0, 260.0)
+    let header_min = (header.len() as f32) * 8.0 + 28.0;
+    base.max(header_min).clamp(76.0, 260.0)
 }
 
 fn compute_column_widths(columns: &[String], first_row: Option<&Row>) -> Vec<f32> {
@@ -74,10 +76,143 @@ fn compute_column_widths(columns: &[String], first_row: Option<&Row>) -> Vec<f32
         .collect()
 }
 
+fn keycap(label: &str, t: &Theme) -> El {
+    row()
+        .px(6.0)
+        .py(2.0)
+        .radius(4.0)
+        .fill(t.elevated)
+        .border(1.0, t.border)
+        .center_y()
+        .child(
+            text(label)
+                .font(TextStyle::new(11.0, 500.0).mono().lh(14.0))
+                .color(t.text_secondary),
+        )
+}
+
+fn shortcut_hint(keys: &[&str], desc: &str, t: &Theme) -> El {
+    let mut item = row().gap(4.0).center_y();
+    for (idx, k_label) in keys.iter().enumerate() {
+        if idx > 0 {
+            item = item.child(
+                text("+")
+                    .font(TextStyle::new(10.5, 400.0).lh(14.0))
+                    .color(t.text_faint),
+            );
+        }
+        item = item.child(keycap(k_label, t));
+    }
+    item.child(
+        text(desc)
+            .font(TextStyle::new(11.5, 400.0).lh(16.0))
+            .color(t.text_faint)
+            .ml(2.0),
+    )
+}
+
+fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
+    if s.active_query.is_some() {
+        return col()
+            .key("results-empty")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .center()
+            .px(16.0)
+            .child(
+                text("Running query...")
+                    .font(TextStyle::new(13.0, 500.0).lh(18.0))
+                    .color(t.text_secondary),
+            );
+    }
+
+    if s.active_connection.is_none() {
+        return col()
+            .key("results-empty")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .center()
+            .px(24.0)
+            .gap(16.0)
+            .child(
+                row()
+                    .size(40.0, 40.0)
+                    .radius(10.0)
+                    .center()
+                    .fill(t.accent_dim)
+                    .border(1.0, t.accent.alpha(0.3))
+                    .child(icon(&icons::DATABASE, 18.0).color(t.accent).a11y_hidden()),
+            )
+            .child(
+                col()
+                    .center_y()
+                    .gap(4.0)
+                    .child(
+                        text("No active connection")
+                            .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                            .color(t.text_primary)
+                            .align(Align::Center),
+                    )
+                    .child(
+                        text(
+                            "Connect to a PostgreSQL database to run queries and inspect results.",
+                        )
+                        .font(TextStyle::new(12.5, 400.0).lh(18.0))
+                        .color(t.text_secondary)
+                        .align(Align::Center),
+                    ),
+            )
+            .child(
+                Button::new("Connect to PostgreSQL")
+                    .control_size(ControlSize::Regular)
+                    .icon(&icons::DATABASE)
+                    .skin(t.primary_button_skin(k))
+                    .on_press(|app: &mut PgnativeApp| {
+                        app.connections_open = true;
+                    })
+                    .build(k),
+            )
+            .child(
+                row()
+                    .key("empty-shortcuts")
+                    .pt(4.0)
+                    .gap(16.0)
+                    .center_y()
+                    .child(shortcut_hint(&["Ctrl", "Enter"], "Run", t))
+                    .child(shortcut_hint(&["F5"], "Refresh schema", t))
+                    .child(shortcut_hint(&["Esc"], "Cancel", t)),
+            );
+    }
+
+    col()
+        .key("results-empty")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .center()
+        .px(24.0)
+        .gap(6.0)
+        .child(
+            text("Ready to query")
+                .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                .color(t.text_primary),
+        )
+        .child(
+            text("Press Ctrl+Enter or click Run to execute the active tab.")
+                .font(TextStyle::new(12.5, 400.0).lh(18.0))
+                .color(t.text_secondary),
+        )
+}
+
 /// Render the query error banner, virtualized results grid, and footer bar.
 #[must_use]
-pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
-    let t = crate::ui::theme::Theme::for_kit(k);
+pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
+    let t = Theme::for_kit(k);
     let is_dark = k.dark;
     let store_guard = s.store.read();
     let columns = store_guard.columns();
@@ -96,7 +231,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
 
     if let Some(err) = &s.query_error {
         container = container.child(
-            col().key("query-error-wrap").px(10.0).pt(8.0).child(
+            col().key("query-error-wrap").px(12.0).pt(10.0).child(
                 Callout::new()
                     .variant(CalloutVariant::Danger)
                     .role("alert")
@@ -109,26 +244,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
 
     if total_rows == 0 && columns.is_empty() {
         if s.query_error.is_none() {
-            let empty_msg = if s.active_query.is_some() {
-                "Running query..."
-            } else {
-                "No rows yet. Connect and press Ctrl+Enter to run a query."
-            };
-            container = container.child(
-                col()
-                    .key("results-empty")
-                    .w_full()
-                    .grow(1.0)
-                    .shrink()
-                    .min_h(0.0)
-                    .center()
-                    .px(16.0)
-                    .child(
-                        text(empty_msg)
-                            .font(TextStyle::new(12.5, 400.0).lh(18.0))
-                            .color(t.text_faint),
-                    ),
-            );
+            container = container.child(view_empty_state(s, k, &t));
         } else {
             container = container.child(
                 col()
@@ -141,13 +257,14 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
         }
     } else {
         let col_widths: Rc<[f32]> = Rc::from(compute_column_widths(&columns, first_snap.first()));
-        let grid_width: f32 = GUTTER_WIDTH + col_widths.iter().sum::<f32>();
+        let content_width: f32 = GUTTER_WIDTH + col_widths.iter().sum::<f32>();
+        let grid_width: f32 = content_width.max(min_viewport_w);
 
-        // Sticky column header band
+        // Sticky column header band (edge-to-edge)
         let mut header_row = row()
             .key("results-header-row")
             .w(grid_width)
-            .h(28.0)
+            .h(30.0)
             .fill(t.panel)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .center_y()
@@ -174,7 +291,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
                     .key(format!("col-hdr-{idx}"))
                     .w(w)
                     .h_full()
-                    .px(8.0)
+                    .px(10.0)
                     .center_y()
                     .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
                     .child(
@@ -185,6 +302,9 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
                     ),
             );
         }
+
+        // Trailing spacer cell so header border & surface span 100% width
+        header_row = header_row.child(el().grow(1.0).h_full().a11y_hidden());
 
         let widths_for_rows = Rc::clone(&col_widths);
         let virtual_rows = col()
@@ -212,7 +332,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
         container = container.child(grid_viewport);
     }
 
-    // Footer bar: row count, store state, CSV export
+    // Clean 32pt bottom footer bar
     let status_label = match store_state {
         StoreState::Streaming => {
             if s.active_query.is_some() {
@@ -236,15 +356,15 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
     let mut footer = row()
         .key("results-footer")
         .w_full()
-        .px(10.0)
-        .py(6.0)
+        .h(32.0)
+        .px(12.0)
         .gap(10.0)
         .center_y()
         .fill(t.panel)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(
             text(status_label)
-                .font(TextStyle::new(11.5, 500.0).lh(16.0))
+                .font(TextStyle::new(11.5, 500.0).mono().lh(16.0))
                 .color(t.text_secondary),
         );
 
@@ -259,7 +379,8 @@ pub fn view_results(s: &PgnativeApp, k: &Kit) -> El {
     footer = footer.child(spacer()).child(
         Button::new("Export CSV")
             .control_size(ControlSize::Small)
-            .variant(ButtonVariant::Outline)
+            .icon(&icons::DOWNLOAD)
+            .variant(ButtonVariant::Ghost)
             .disabled(export_target.is_none() || total_rows == 0)
             .on_press(move |app: &mut PgnativeApp| {
                 if let Some(qid) = export_target {
@@ -284,11 +405,14 @@ fn build_result_row(
     grid_width: f32,
 ) -> El {
     let t = if is_dark {
-        crate::ui::theme::Theme::dark()
+        Theme::dark()
     } else {
-        crate::ui::theme::Theme::light()
+        Theme::light()
     };
-    let bg = if idx.is_multiple_of(2) {
+    let is_selected = app.selected_row == Some(idx);
+    let bg = if is_selected {
+        t.row_selected
+    } else if idx.is_multiple_of(2) {
         t.row_alt
     } else {
         t.app_bg
@@ -300,69 +424,111 @@ fn build_result_row(
     };
     let row_data = snap.first();
 
+    let gutter_cell = row()
+        .w(GUTTER_WIDTH)
+        .h_full()
+        .px(8.0)
+        .center_y()
+        .border_sides(
+            if is_selected {
+                [0.0, 1.0, 0.0, 2.0]
+            } else {
+                [0.0, 1.0, 0.0, 0.0]
+            },
+            if is_selected {
+                t.accent
+            } else {
+                t.border.alpha(0.55)
+            },
+        )
+        .child(
+            text(format!("{}", idx + 1))
+                .font(
+                    TextStyle::new(11.0, if is_selected { 600.0 } else { 400.0 })
+                        .mono()
+                        .lh(16.0),
+                )
+                .color(if is_selected { t.accent } else { t.text_faint })
+                .align(Align::End)
+                .w_full(),
+        );
+
     let mut r = row()
         .w(grid_width)
         .h(ROW_HEIGHT)
         .fill(bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.35))
+        .hover_fill(if is_selected {
+            t.row_selected
+        } else {
+            t.hover_surface
+        })
+        .border_sides(
+            [0.0, 0.0, 1.0, 0.0],
+            if is_selected {
+                t.accent.alpha(0.35)
+            } else {
+                t.border.alpha(0.4)
+            },
+        )
         .center_y()
-        .child(
-            row()
-                .w(GUTTER_WIDTH)
-                .h_full()
-                .px(8.0)
-                .center_y()
-                .border_sides([0.0, 1.0, 0.0, 0.0], t.border.alpha(0.5))
-                .child(
-                    text(format!("{}", idx + 1))
-                        .font(TextStyle::new(11.0, 400.0).mono().lh(16.0))
-                        .color(t.text_faint)
-                        .align(Align::End)
-                        .w_full(),
-                ),
-        );
+        .cursor(Cursor::Pointer)
+        .role("row")
+        .a11y_selected(is_selected)
+        .hit()
+        .on_press(move |state: &mut PgnativeApp| {
+            state.selected_row = if state.selected_row == Some(idx) {
+                None
+            } else {
+                Some(idx)
+            };
+        })
+        .child(gutter_cell);
 
     if let Some(row_data) = row_data {
         for (col_idx, cell) in row_data.cells.iter().enumerate() {
-            let w = col_widths.get(col_idx).copied().unwrap_or(130.0);
-            let is_null = cell.is_null();
-            let display = format_cell(cell);
-            let style = if is_null {
-                TextStyle::new(12.0, 400.0).mono().italic().lh(16.0)
-            } else {
-                TextStyle::new(12.0, 400.0).mono().lh(16.0)
+            let w = col_widths.get(col_idx).copied().unwrap_or(132.0);
+            let cell_child = match cell {
+                CellValue::Null => row().px(5.0).py(1.0).radius(3.0).fill(t.null_bg).child(
+                    text("NULL")
+                        .font(TextStyle::new(11.0, 500.0).mono().italic().lh(15.0))
+                        .color(t.text_faint),
+                ),
+                CellValue::Bool(b) => text(if *b { "true" } else { "false" })
+                    .font(TextStyle::new(12.0, 500.0).mono().lh(16.0))
+                    .color(if *b { t.success } else { t.text_secondary })
+                    .align(Align::Start)
+                    .w_full()
+                    .truncate(),
+                _ => {
+                    let display = format_cell(cell);
+                    let align = if cell.is_textual() {
+                        Align::Start
+                    } else {
+                        Align::End
+                    };
+                    text(display)
+                        .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
+                        .color(t.text_primary)
+                        .align(align)
+                        .w_full()
+                        .truncate()
+                }
             };
-            let color = if is_null {
-                t.text_faint
-            } else {
-                t.text_primary
-            };
-            let align = if is_null || cell.is_textual() {
-                Align::Start
-            } else {
-                Align::End
-            };
+
             r = r.child(
                 row()
                     .w(w)
                     .h_full()
-                    .px(8.0)
+                    .px(10.0)
                     .center_y()
                     .border_sides([0.0, 1.0, 0.0, 0.0], t.border.alpha(0.35))
-                    .child(
-                        text(display)
-                            .font(style)
-                            .color(color)
-                            .align(align)
-                            .w_full()
-                            .truncate(),
-                    ),
+                    .child(cell_child),
             );
         }
     } else {
         for &w in col_widths {
             r = r.child(
-                row().w(w).h_full().px(8.0).center_y().child(
+                row().w(w).h_full().px(10.0).center_y().child(
                     text("...")
                         .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
                         .color(t.text_faint),
@@ -371,7 +537,8 @@ fn build_result_row(
         }
     }
 
-    r
+    // Trailing spacer cell so row fill and divider span 100% width
+    r.child(el().grow(1.0).h_full().a11y_hidden())
 }
 
 /// Format a cell for display with a 2 KiB render cap.

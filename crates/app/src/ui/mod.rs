@@ -11,6 +11,8 @@ pub mod editor;
 pub mod explorer;
 /// Query history panel.
 pub mod history_panel;
+/// Crisp geometric vector icons.
+pub mod icons;
 /// Panel layout and shared [`UiState`](layout::UiState).
 pub mod layout;
 /// Virtualized results grid.

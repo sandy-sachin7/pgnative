@@ -1,7 +1,7 @@
 //! Design tokens and dark/light themes for Rune and `rune-kit`.
 //!
-//! Layered slate surfaces in dark mode and cool neutral surfaces in light mode,
-//! both calibrated for WCAG AA text and border contrast.
+//! Deep ink-slate surfaces in dark mode and crisp alabaster surfaces in light
+//! mode, both calibrated for WCAG AA text and border contrast.
 
 use rune::{Color, TextStyle};
 use rune_kit::syntax::SyntaxTheme;
@@ -12,21 +12,29 @@ use rune_kit::{ButtonSkin, ButtonVariant, Kit, PaletteFocus, PaletteSeed, TextAr
 pub struct Theme {
     /// Farthest background (window gutters, behind panels).
     pub app_bg: Color,
-    /// Panel surfaces (side bars, top bar, cards).
+    /// Panel surfaces (sidebars, top bar, grid header, footers).
     pub panel: Color,
-    /// Popups, menus, modal dialogs, completion list.
+    /// Popups, menus, modal dialogs, completion list, pills.
     pub elevated: Color,
-    /// Text inputs and editor surface.
+    /// Text inputs and SQL editor surface.
     pub input: Color,
     /// Subtle alternating row fill in the results grid.
     pub row_alt: Color,
+    /// Selected row highlight fill in the results grid.
+    pub row_selected: Color,
+    /// Subtle hover surface tint for interactive rows and ghost buttons.
+    pub hover_surface: Color,
+    /// Soft pill background behind `NULL` tags and keycaps.
+    pub null_bg: Color,
     /// 1pt borders, separators, inactive widget outlines.
     pub border: Color,
+    /// Elevation shadow color for floating popups and modals.
+    pub shadow: Color,
     /// Primary text.
     pub text_primary: Color,
     /// Secondary text (labels, footers, metadata).
     pub text_secondary: Color,
-    /// Muted text (counts, hints, NULL markers).
+    /// Muted text (counts, hints, NULL markers, line numbers).
     pub text_faint: Color,
     /// Primary accent (active tab, focus rings, primary actions).
     pub accent: Color,
@@ -36,11 +44,17 @@ pub struct Theme {
     pub accent_dim: Color,
     /// Success / connected / active transaction.
     pub success: Color,
-    /// Warning / schema badge.
+    /// Warning / materialized view / schema badge.
     pub warn: Color,
     /// Danger / errors / failed transaction.
     pub danger: Color,
-    /// Corner radius for small widgets (buttons, inputs).
+    /// Semantic tint for table chips.
+    pub badge_table: Color,
+    /// Semantic tint for view chips.
+    pub badge_view: Color,
+    /// Semantic tint for materialized view chips.
+    pub badge_mview: Color,
+    /// Corner radius for small widgets (buttons, inputs, chips).
     pub radius_sm: f32,
     /// Corner radius for cards and popups.
     pub radius_md: f32,
@@ -51,25 +65,36 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// Dark-first default theme: layered slate fills with blue accent.
+    /// Dark-first default theme: deep ink-slate surfaces with crisp blue accent.
     #[must_use]
     pub fn dark() -> Self {
+        let accent = Color::srgb_u8(79, 156, 249);
+        let accent_dim = Color::srgba_u8(79, 156, 249, 41);
+        let success = Color::srgb_u8(52, 211, 153);
+        let warn = Color::srgb_u8(245, 158, 11);
         Self {
-            app_bg: Color::srgb_u8(13, 16, 22),
-            panel: Color::srgb_u8(19, 24, 33),
-            elevated: Color::srgb_u8(27, 34, 46),
-            input: Color::srgb_u8(15, 19, 27),
-            row_alt: Color::srgb_u8(22, 28, 39),
-            border: Color::srgb_u8(48, 58, 76),
-            text_primary: Color::srgb_u8(226, 232, 240),
+            app_bg: Color::srgb_u8(11, 15, 23),
+            panel: Color::srgb_u8(17, 22, 34),
+            elevated: Color::srgb_u8(23, 30, 46),
+            input: Color::srgb_u8(13, 18, 28),
+            row_alt: Color::srgb_u8(15, 20, 31),
+            row_selected: accent_dim,
+            hover_surface: Color::srgba_u8(148, 163, 184, 24),
+            null_bg: Color::srgba_u8(148, 163, 184, 28),
+            border: Color::srgb_u8(36, 46, 66),
+            shadow: Color::srgba_u8(3, 6, 12, 140),
+            text_primary: Color::srgb_u8(230, 237, 247),
             text_secondary: Color::srgb_u8(148, 163, 184),
-            text_faint: Color::srgb_u8(139, 155, 176),
-            accent: Color::srgb_u8(96, 165, 250),
-            accent_hover: Color::srgb_u8(125, 184, 252),
-            accent_dim: Color::srgba_u8(96, 165, 250, 48),
-            success: Color::srgb_u8(52, 211, 153),
-            warn: Color::srgb_u8(251, 191, 36),
+            text_faint: Color::srgb_u8(124, 141, 166),
+            accent,
+            accent_hover: Color::srgb_u8(116, 178, 251),
+            accent_dim,
+            success,
+            warn,
             danger: Color::srgb_u8(248, 113, 113),
+            badge_table: success,
+            badge_view: accent,
+            badge_mview: warn,
             radius_sm: 4.0,
             radius_md: 6.0,
             radius_lg: 10.0,
@@ -77,25 +102,36 @@ impl Theme {
         }
     }
 
-    /// Light theme mirroring the same token structure.
+    /// Light theme: crisp alabaster canvas with clean white cards and deep blue accent.
     #[must_use]
     pub fn light() -> Self {
+        let accent = Color::srgb_u8(29, 99, 220);
+        let accent_dim = Color::srgba_u8(29, 99, 220, 31);
+        let success = Color::srgb_u8(5, 150, 105);
+        let warn = Color::srgb_u8(217, 119, 6);
         Self {
-            app_bg: Color::srgb_u8(241, 245, 249),
-            panel: Color::WHITE,
+            app_bg: Color::srgb_u8(244, 246, 249),
+            panel: Color::srgb_u8(248, 250, 252),
             elevated: Color::WHITE,
-            input: Color::srgb_u8(248, 250, 252),
+            input: Color::WHITE,
             row_alt: Color::srgb_u8(248, 250, 252),
-            border: Color::srgb_u8(203, 213, 225),
-            text_primary: Color::srgb_u8(23, 32, 44),
+            row_selected: accent_dim,
+            hover_surface: Color::srgba_u8(15, 23, 42, 14),
+            null_bg: Color::srgba_u8(100, 116, 139, 24),
+            border: Color::srgb_u8(221, 227, 236),
+            shadow: Color::srgba_u8(15, 23, 42, 34),
+            text_primary: Color::srgb_u8(17, 24, 39),
             text_secondary: Color::srgb_u8(71, 85, 105),
             text_faint: Color::srgb_u8(100, 116, 139),
-            accent: Color::srgb_u8(37, 99, 235),
-            accent_hover: Color::srgb_u8(29, 78, 216),
-            accent_dim: Color::srgba_u8(37, 99, 235, 36),
-            success: Color::srgb_u8(5, 150, 105),
-            warn: Color::srgb_u8(180, 83, 9),
+            accent,
+            accent_hover: Color::srgb_u8(30, 64, 175),
+            accent_dim,
+            success,
+            warn,
             danger: Color::srgb_u8(220, 38, 38),
+            badge_table: success,
+            badge_view: accent,
+            badge_mview: warn,
             radius_sm: 4.0,
             radius_md: 6.0,
             radius_lg: 10.0,
@@ -140,9 +176,9 @@ impl Theme {
         k.c.text_accent = self.accent;
         k.c.icon_accent = self.accent;
 
-        // Primary button ink: dark slate on bright blue in dark mode, white on deep blue in light mode.
+        // Primary button ink: deep ink on bright blue in dark mode, white on deep blue in light mode.
         let primary_ink = if self.is_dark {
-            Color::srgb_u8(13, 16, 22)
+            Color::srgb_u8(11, 15, 23)
         } else {
             Color::WHITE
         };
@@ -176,7 +212,7 @@ impl Theme {
     #[must_use]
     pub fn primary_button_skin(&self, k: &Kit) -> ButtonSkin {
         let ink = if self.is_dark {
-            Color::srgb_u8(13, 16, 22)
+            Color::srgb_u8(11, 15, 23)
         } else {
             Color::WHITE
         };
@@ -190,7 +226,7 @@ impl Theme {
     #[must_use]
     pub fn danger_button_skin(&self, k: &Kit) -> ButtonSkin {
         let ink = if self.is_dark {
-            Color::srgb_u8(13, 16, 22)
+            Color::srgb_u8(11, 15, 23)
         } else {
             Color::WHITE
         };
@@ -198,5 +234,20 @@ impl Theme {
             .fill(self.danger)
             .ink(ink)
             .icon(ink)
+    }
+
+    /// Quiet toolbar toggle skin: ghost when off, accent-tinted when active.
+    #[must_use]
+    pub fn toolbar_toggle_skin(&self, k: &Kit, active: bool) -> ButtonSkin {
+        if active {
+            ButtonSkin::for_variant(k, ButtonVariant::Ghost)
+                .fill(self.accent_dim)
+                .ink(self.accent)
+                .icon(self.accent)
+        } else {
+            ButtonSkin::for_variant(k, ButtonVariant::Ghost)
+                .ink(self.text_secondary)
+                .icon(self.text_secondary)
+        }
     }
 }

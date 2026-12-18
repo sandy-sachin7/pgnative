@@ -1,11 +1,12 @@
 //! Connection form UI: URL-first input, password field, and manual fields.
 
-use rune::{col, row, text, El, TextEdit, TextStyle};
+use rune::{col, el, row, spacer, text, El, TextEdit, TextStyle};
 use rune_kit::{
     Button, ButtonVariant, Callout, CalloutVariant, ControlSize, Kit, Select, SelectAppearance,
     TextInput,
 };
 
+use crate::ui::icons;
 use crate::PgnativeApp;
 
 const SSL_MODES: [&str; 5] = ["disable", "prefer", "require", "verify-ca", "verify-full"];
@@ -134,12 +135,12 @@ fn labeled_field(key: &str, label: &str, color: rune::Color, input: El) -> El {
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .gap(4.0)
+        .gap(5.0)
         .child(field_label(label, color))
         .child(input)
 }
 
-/// Render the collapsible bottom connections panel.
+/// Render the collapsible bottom connections drawer.
 #[must_use]
 pub fn view_connections(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) -> El {
     let t = crate::ui::theme::Theme::for_kit(k);
@@ -220,9 +221,53 @@ pub fn view_connections(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) -> El {
         })
         .build(k, layer);
 
-    let mut action_row = row().key("conn-actions").gap(8.0).center_y().child(
+    let header = row()
+        .key("conn-header")
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .pb(2.0)
+        .child(
+            text("Connections")
+                .font(TextStyle::new(13.0, 600.0).lh(18.0))
+                .color(t.text_primary),
+        )
+        .child(
+            text("Paste a PostgreSQL URL or fill individual fields.")
+                .font(TextStyle::new(11.5, 400.0).lh(16.0))
+                .color(t.text_faint),
+        )
+        .child(spacer())
+        .child(
+            Button::new("Close")
+                .control_size(ControlSize::Small)
+                .icon(&icons::CLOSE)
+                .variant(ButtonVariant::Ghost)
+                .on_press(|app: &mut PgnativeApp| {
+                    app.connections_open = false;
+                    app.connection_edits.ssl_open = false;
+                })
+                .build(k),
+        );
+
+    let fields_divider = row()
+        .key("conn-fields-divider")
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .py(2.0)
+        .child(el().grow(1.0).h(1.0).fill(t.border).a11y_hidden())
+        .child(
+            text("or fill connection fields")
+                .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                .color(t.text_faint),
+        )
+        .child(el().grow(1.0).h(1.0).fill(t.border).a11y_hidden());
+
+    let mut action_row = row().key("conn-actions").pt(2.0).gap(8.0).center_y().child(
         Button::new("Connect")
             .control_size(ControlSize::Regular)
+            .icon(&icons::DATABASE)
             .skin(t.primary_button_skin(k))
             .on_press(|app: &mut PgnativeApp| app.connect_from_form())
             .build(k),
@@ -238,47 +283,20 @@ pub fn view_connections(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) -> El {
         );
     }
 
-    action_row = action_row.child(
-        Button::new("Close")
-            .control_size(ControlSize::Regular)
-            .variant(ButtonVariant::GhostMuted)
-            .on_press(|app: &mut PgnativeApp| {
-                app.connections_open = false;
-                app.connection_edits.ssl_open = false;
-            })
-            .build(k),
-    );
-
     let mut panel = col()
         .key("connections-drawer")
         .w_full()
         .fill(t.panel)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-        .px(14.0)
-        .py(12.0)
+        .px(16.0)
+        .py(14.0)
         .gap(10.0)
-        .child(
-            row()
-                .key("conn-header")
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    text("Connections")
-                        .font(TextStyle::new(12.0, 600.0).lh(16.0))
-                        .color(t.text_primary),
-                )
-                .child(
-                    text("Paste a connection URL or fill individual fields.")
-                        .font(TextStyle::new(11.5, 400.0).lh(16.0))
-                        .color(t.text_secondary),
-                ),
-        )
+        .child(header)
         .child(
             row()
                 .key("conn-row-top")
                 .w_full()
-                .gap(10.0)
+                .gap(12.0)
                 .child(labeled_field(
                     "conn-url-field",
                     "Connection URL (recommended)",
@@ -292,11 +310,12 @@ pub fn view_connections(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) -> El {
                     password_input,
                 )),
         )
+        .child(fields_divider)
         .child(
             row()
                 .key("conn-row-mid")
                 .w_full()
-                .gap(10.0)
+                .gap(12.0)
                 .child(labeled_field("conn-name", "Name", label_color, name_input))
                 .child(labeled_field("conn-host", "Host", label_color, host_input))
                 .child(labeled_field("conn-port", "Port", label_color, port_input)),
@@ -305,7 +324,7 @@ pub fn view_connections(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) -> El {
             row()
                 .key("conn-row-bot")
                 .w_full()
-                .gap(10.0)
+                .gap(12.0)
                 .child(labeled_field("conn-db", "Database", label_color, db_input))
                 .child(labeled_field(
                     "conn-user",

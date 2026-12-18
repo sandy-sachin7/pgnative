@@ -1,6 +1,7 @@
 //! Query history panel backed by FTS search via `AppCommand::HistorySearch`.
 
-use rune::{col, row, text, El, ScrollSpec, TextStyle};
+use rune::{col, row, spacer, text, Cursor, El, ScrollSpec, TextStyle};
+use rune_kit::syntax::Highlighter;
 use rune_kit::{Kit, TextInput};
 
 use crate::{AppCommand, PgnativeApp};
@@ -22,18 +23,28 @@ fn truncate_preview(entry: &str) -> String {
 #[must_use]
 pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
     let t = crate::ui::theme::Theme::for_kit(k);
+    let syntax_theme = t.syntax_theme();
 
-    let header = row()
+    let mut header = row()
         .key("history-header")
         .w_full()
         .px(12.0)
-        .py(8.0)
+        .pt(10.0)
+        .pb(8.0)
         .center_y()
         .child(
             text("History")
                 .font(TextStyle::new(11.5, 600.0).lh(16.0))
                 .color(t.text_secondary),
         );
+
+    if !s.history_results.is_empty() {
+        header = header.child(spacer()).child(
+            text(format!("{}", s.history_results.len()))
+                .font(TextStyle::new(11.0, 500.0).mono().lh(16.0))
+                .color(t.text_faint),
+        );
+    }
 
     let search = col().key("history-search-wrap").px(10.0).pb(8.0).child(
         TextInput::new(&s.history_edit)
@@ -64,7 +75,7 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
         } else {
             "No matching queries."
         };
-        col().key("history-empty").px(12.0).py(10.0).child(
+        col().key("history-empty").px(12.0).py(12.0).child(
             text(msg)
                 .font(TextStyle::new(12.0, 400.0).lh(18.0))
                 .color(t.text_faint)
@@ -76,26 +87,23 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
             .w_full()
             .gap(6.0)
             .px(10.0)
-            .pb(10.0);
-        list = list.child(
-            text(format!(
-                "{} result(s). Click to load.",
-                s.history_results.len()
-            ))
-            .font(TextStyle::new(11.0, 400.0).lh(16.0))
-            .color(t.text_faint),
-        );
+            .pb(12.0);
         for (idx, entry) in s.history_results.iter().enumerate() {
             let preview = truncate_preview(entry);
+            let highlights = Highlighter::builtin().highlight(Some("sql"), &preview);
+            let spans = syntax_theme.spans(&highlights, 0);
             let full_sql = entry.clone();
             let card = col()
                 .key(format!("history-item-{idx}"))
                 .w_full()
-                .fill(t.elevated)
+                .fill(t.input)
+                .hover_fill(t.elevated)
                 .border(1.0, t.border)
-                .radius(t.radius_sm)
+                .hover_border(t.accent.alpha(0.65))
+                .radius(t.radius_md)
                 .px(8.0)
-                .py(6.0)
+                .py(8.0)
+                .cursor(Cursor::Pointer)
                 .role("button")
                 .label(format!("Load query: {preview}"))
                 .hit()
@@ -104,8 +112,9 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
                 })
                 .child(
                     text(preview)
-                        .font(TextStyle::new(11.5, 400.0).mono().lh(16.0))
+                        .font(TextStyle::new(11.5, 400.0).mono().lh(17.0))
                         .color(t.text_primary)
+                        .spans(spans)
                         .wrap(),
                 );
             list = list.child(card);
@@ -115,7 +124,7 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
 
     col()
         .key("history-panel")
-        .w(270.0)
+        .w(272.0)
         .h_full()
         .min_h(0.0)
         .fill(t.panel)
