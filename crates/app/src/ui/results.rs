@@ -6,7 +6,7 @@ use std::rc::Rc;
 use pgnative_results::store::StoreState;
 use pgnative_results::value::{CellValue, Row};
 use pgnative_results::viewport::ViewportState;
-use rune::{col, el, row, spacer, text, Align, Cursor, El, GrowthSpec, TextStyle};
+use rune::{col, el, row, spacer, text, Align, Color, Cursor, El, GrowthSpec, TextStyle};
 use rune_kit::{Button, ButtonVariant, Callout, CalloutVariant, ControlSize, Kit, ScrollBar};
 
 use crate::ui::icons;
@@ -129,7 +129,10 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
                     .on_press(|app: &mut PgnativeApp| {
                         app.connections_open = true;
                     })
-                    .build(k),
+                    .build(k)
+                    .radius(999.0)
+                    .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
+                    .shadow(4.0, 14.0, t.accent_shadow),
             )
             .child(
                 text("Ctrl+Enter to run · F5 to refresh · Esc to cancel")
@@ -169,16 +172,10 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
     let columns = store_guard.columns();
     let total_rows = store_guard.len();
     let store_state = store_guard.state();
-    let first_snap = store_guard.snapshot_range(0, 1);
+    let first_row = store_guard.get(0);
     drop(store_guard);
 
-    let mut container = col()
-        .key("results-section")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .fill(t.input);
+    let mut container = col().w_full().grow(1.0).shrink().min_h(0.0).fill(t.input);
 
     if let Some(err) = &s.query_error {
         container = container.child(
@@ -207,7 +204,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
             );
         }
     } else {
-        let col_widths: Rc<[f32]> = Rc::from(compute_column_widths(&columns, first_snap.first()));
+        let col_widths: Rc<[f32]> = Rc::from(compute_column_widths(&columns, first_row.as_deref()));
         let content_width: f32 = GUTTER_WIDTH + col_widths.iter().sum::<f32>();
         let grid_width: f32 = content_width.max(min_viewport_w);
 
@@ -216,8 +213,9 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
             .key("results-header-row")
             .w(grid_width)
             .h(32.0)
-            .fill(t.panel)
+            .fill(t.row_stripe)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .sticky_top(0.0)
             .center_y()
             .child(
                 row().w(GUTTER_WIDTH).h_full().px(10.0).center_y().child(
@@ -276,7 +274,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
         container = container.child(grid_viewport);
     }
 
-    // Clean 32pt bottom footer bar
+    // Clean 36pt bottom footer bar
     let status_label = match store_state {
         StoreState::Streaming => {
             if s.active_query.is_some() {
@@ -297,11 +295,12 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
     };
 
     let export_target = s.active_query.or(s.last_completed_query);
+    let can_export = export_target.is_some() && total_rows > 0;
     let mut footer = row()
         .key("results-footer")
         .w_full()
-        .h(32.0)
-        .px(12.0)
+        .h(36.0)
+        .px(16.0)
         .gap(10.0)
         .center_y()
         .fill(t.panel)
@@ -320,23 +319,33 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
         );
     }
 
-    footer = footer.child(spacer()).child(
+    let export_btn = if can_export {
         Button::new("Export CSV")
             .control_size(ControlSize::Small)
             .icon(&icons::DOWNLOAD)
-            .variant(ButtonVariant::Ghost)
-            .disabled(export_target.is_none() || total_rows == 0)
+            .skin(t.tonal_button_skin(k))
             .on_press(move |app: &mut PgnativeApp| {
                 if let Some(qid) = export_target {
                     app.export_status = None;
+                    app.bump_results();
                     app.controller.send_command(AppCommand::Export {
                         query_id: qid,
                         format: ExportFormat::Csv,
                     });
                 }
             })
-            .build(k),
-    );
+            .build(k)
+    } else {
+        Button::new("Export CSV")
+            .control_size(ControlSize::Small)
+            .icon(&icons::DOWNLOAD)
+            .variant(ButtonVariant::Ghost)
+            .disabled(true)
+            .on_press(|_: &mut PgnativeApp| {})
+            .build(k)
+    };
+
+    footer = footer.child(spacer()).child(export_btn);
 
     container.child(footer)
 }
@@ -362,11 +371,7 @@ fn build_result_row(
         t.input
     };
 
-    let snap = {
-        let guard = app.store.read();
-        guard.snapshot_range(idx, 1)
-    };
-    let row_data = snap.first();
+    let row_data = app.store.read().get(idx);
 
     let gutter_cell = row()
         .w(GUTTER_WIDTH)
@@ -414,6 +419,7 @@ fn build_result_row(
             } else {
                 Some(idx)
             };
+            state.bump_results();
         })
         .child(gutter_cell);
 

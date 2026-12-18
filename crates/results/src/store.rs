@@ -32,7 +32,7 @@ impl Default for StoreConfig {
 
 #[derive(Debug)]
 pub struct ResultStore {
-    rows: VecDeque<Row>,
+    rows: VecDeque<Arc<Row>>,
     byte_used: usize,
     total_pushed: u64,
     state: StoreState,
@@ -61,7 +61,7 @@ impl ResultStore {
             self.total_pushed += 1;
             let bytes = row_byte_len(&row);
             self.byte_used += bytes;
-            self.rows.push_back(row);
+            self.rows.push_back(Arc::new(row));
             // Evict while over budget.
             while self.rows.len() > self.config.row_budget
                 || self.byte_used > self.config.byte_budget
@@ -117,6 +117,12 @@ impl ResultStore {
         self.state = StoreState::Error;
     }
 
+    /// O(1) zero-allocation single-row lookup for virtualized grid rendering.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<Arc<Row>> {
+        self.rows.get(index).cloned()
+    }
+
     #[must_use]
     pub fn snapshot_range(&self, offset: usize, len: usize) -> Arc<[Row]> {
         let end = (offset + len).min(self.rows.len());
@@ -125,7 +131,7 @@ impl ResultStore {
         }
         self.rows
             .range(offset..end)
-            .cloned()
+            .map(|r| (**r).clone())
             .collect::<Vec<_>>()
             .into()
     }
@@ -248,5 +254,14 @@ mod tests {
         assert!(s.columns().is_empty());
         s.set_columns(vec!["a".to_string(), "b".to_string()]);
         assert_eq!(s.columns(), vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn get_returns_arc_row_or_none() {
+        let mut s = ResultStore::new(StoreConfig::default());
+        s.push_batch(vec![row_with_text(4), row_with_text(8)]);
+        assert_eq!(s.get(0).and_then(|r| r.index), Some(0));
+        assert_eq!(s.get(1).and_then(|r| r.index), Some(1));
+        assert!(s.get(2).is_none());
     }
 }

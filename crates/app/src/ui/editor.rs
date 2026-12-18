@@ -1,17 +1,38 @@
-//! SQL editor tabs, line-number gutter, syntax highlighting, and schema-aware completion popup.
+//! SQL editor line-number gutter, syntax highlighting, Liquid Glass completion popup,
+//! and Material 3 Expressive pill action strip.
 
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use pgnative_schema::completion::{
     extract_aliases_with_model, CompletionEngine, CompletionItem, CompletionKind,
 };
 use pgnative_schema::model::types::RelationId;
-use rune::{col, icon, row, spacer, text, Align, Cursor, El, TextEdit, TextStyle};
+use rune::{
+    col, row, spacer, text, Align, BackdropBlur, Color, Cursor, El, Span, TextEdit, TextStyle,
+};
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 
 use crate::ui::icons;
+use crate::ui::theme::Theme;
 use crate::PgnativeApp;
+
+#[derive(Clone, Debug)]
+struct CachedHighlight {
+    text_hash: u64,
+    text_len: usize,
+    is_dark: bool,
+    spans: Vec<Span>,
+}
+
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
 
 /// State of a single SQL editor tab.
 #[derive(Clone, Debug)]
@@ -24,6 +45,7 @@ pub struct EditorTab {
     pub cursor: usize,
     /// Rune interactive text edit state.
     pub edit: TextEdit,
+    highlight_cache: RefCell<Option<CachedHighlight>>,
 }
 
 impl EditorTab {
@@ -35,6 +57,7 @@ impl EditorTab {
             content: String::new(),
             cursor: 0,
             edit: TextEdit::default(),
+            highlight_cache: RefCell::new(None),
         }
     }
 
@@ -49,7 +72,33 @@ impl EditorTab {
             content,
             cursor,
             edit,
+            highlight_cache: RefCell::new(None),
         }
+    }
+
+    /// Return cached SQL syntax spans for the current buffer, re-highlighting only
+    /// when the text or theme changes.
+    #[must_use]
+    pub fn highlighted_spans(&self, is_dark: bool) -> Vec<Span> {
+        let text_len = self.edit.text.len();
+        let text_hash = hash_text(&self.edit.text);
+        if let Some(cached) = self.highlight_cache.borrow().as_ref() {
+            if cached.text_hash == text_hash
+                && cached.text_len == text_len
+                && cached.is_dark == is_dark
+            {
+                return cached.spans.clone();
+            }
+        }
+        let highlights = Highlighter::builtin().highlight(Some("sql"), &self.edit.text);
+        let spans = Theme::cached_syntax_theme(is_dark).spans(&highlights, 0);
+        *self.highlight_cache.borrow_mut() = Some(CachedHighlight {
+            text_hash,
+            text_len,
+            is_dark,
+            spans: spans.clone(),
+        });
+        spans
     }
 
     /// Replace buffer text and move caret to the end.
@@ -139,119 +188,17 @@ pub fn char_to_byte(text: &str, char_idx: usize) -> usize {
         .map_or(text.len(), |(b, _)| b)
 }
 
-/// Render the SQL editor tab strip, line-numbered syntax-highlighted editor,
-/// completion popup, and integrated Run/Cancel action strip.
+/// Render the line-numbered syntax-highlighted SQL editor, Liquid Glass
+/// completion popup, and Material 3 Expressive pill action strip.
 #[must_use]
 pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
-    let t = crate::ui::theme::Theme::for_kit(k);
-    let show_close = s.tab_order.len() > 1;
+    let t = Theme::for_kit(k);
 
-    // Clean 36pt tab strip with flush active tab and subtle 2pt bottom accent indicator
-    let mut tab_bar = row()
-        .key("editor-tabs")
-        .w_full()
-        .h(36.0)
-        .fill(t.panel)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .center_y();
-
-    for tab_id in &s.tab_order {
-        let active = s.active_tab.as_deref() == Some(tab_id.as_str());
-        let id_for_click = tab_id.clone();
-
-        let mut tab_el = row()
-            .key(format!("tab-btn-{tab_id}"))
-            .h_full()
-            .px(14.0)
-            .gap(8.0)
-            .center_y()
-            .fill(if active {
-                t.input
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .hover_fill(if active { t.input } else { t.hover_surface })
-            .border_sides(
-                if active {
-                    [0.0, 0.0, 2.0, 0.0]
-                } else {
-                    [0.0; 4]
-                },
-                t.accent,
-            )
-            .cursor(Cursor::Pointer)
-            .role("tab")
-            .a11y_selected(active)
-            .label(format!("SQL tab {tab_id}"))
-            .hit()
-            .on_press(move |app: &mut PgnativeApp| {
-                app.active_tab = Some(id_for_click.clone());
-                app.ui_state.active_tab = Some(id_for_click.clone());
-            })
-            .child(
-                text(tab_id.as_str())
-                    .font(TextStyle::new(12.0, if active { 500.0 } else { 400.0 }).lh(16.0))
-                    .color(if active {
-                        t.text_primary
-                    } else {
-                        t.text_secondary
-                    }),
-            );
-
-        if show_close {
-            let id_for_close = tab_id.clone();
-            tab_el = tab_el.child(
-                row()
-                    .key(format!("tab-close-{tab_id}"))
-                    .size(16.0, 16.0)
-                    .radius(3.0)
-                    .center()
-                    .hover_fill(t.hover_surface)
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label(format!("Close {tab_id}"))
-                    .hit()
-                    .on_press(move |app: &mut PgnativeApp| {
-                        app.close_tab(&id_for_close);
-                    })
-                    .child(icon(&icons::CLOSE, 10.0).color(t.text_faint).a11y_hidden()),
-            );
-        }
-
-        tab_bar = tab_bar
-            .child(tab_el)
-            .child(rune::el().w(1.0).h_full().fill(t.border).a11y_hidden());
-    }
-
-    // Compact + button right next to the last tab
-    let new_tab_btn = row()
-        .key("tab-add-btn")
-        .size(26.0, 26.0)
-        .ml(4.0)
-        .radius(t.radius_sm)
-        .center()
-        .hover_fill(t.hover_surface)
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label("New SQL tab")
-        .hit()
-        .on_press(|app: &mut PgnativeApp| app.create_new_tab())
-        .child(
-            icon(&icons::PLUS, 13.0)
-                .color(t.text_secondary)
-                .a11y_hidden(),
-        );
-    tab_bar = tab_bar.child(new_tab_btn);
-
-    let mut editor_col = col()
-        .key("editor-section")
-        .w_full()
-        .fill(t.input)
-        .child(tab_bar);
+    let mut editor_col = col().key("editor-section").w_full().fill(t.input);
 
     let Some(active_id) = s.active_tab.as_deref() else {
         return editor_col.child(
-            col().px(16.0).py(20.0).child(
+            col().px(18.0).py(20.0).child(
                 text("No open tabs. Click + to start writing SQL.")
                     .font(TextStyle::new(12.5, 400.0).lh(18.0))
                     .color(t.text_faint),
@@ -266,18 +213,17 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let tab_id_for_edit = tab.id.clone();
     let tab_id_for_change = tab.id.clone();
 
-    let highlights = Highlighter::builtin().highlight(Some("sql"), &tab.edit.text);
-    let spans = t.syntax_theme().spans(&highlights, 0);
+    let spans = tab.highlighted_spans(t.is_dark);
 
-    // Line-number gutter aligned with TextAreaMetrics { padding: 10.0, lh: 21.0 }
+    // Line-number gutter aligned with TextAreaMetrics { padding: 12.0, lh: 21.0 }
     let actual_lines = tab.edit.text.bytes().filter(|&b| b == b'\n').count() + 1;
     let gutter_lines = actual_lines.clamp(7, 9);
     let mut gutter = col()
         .key("editor-line-gutter")
-        .w(36.0)
-        .py(10.0)
+        .w(40.0)
+        .py(12.0)
         .pr(12.0)
-        .pl(4.0)
+        .pl(6.0)
         .fill(t.input)
         .a11y_hidden();
 
@@ -297,7 +243,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         .placeholder("SELECT * FROM ...")
         .width(None)
         .rows(7)
-        .max_height(200.0)
+        .max_height(204.0)
         .scroll_bar(true)
         .return_inserts_newline(true)
         .spans(spans)
@@ -330,53 +276,67 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
 
     editor_col = editor_col.child(editor_surface);
 
-    // Schema-aware completion popup
+    // Liquid Glass schema-aware completion popup
     if let Some(popup) = build_completion_popup(s, &t, tab) {
         editor_col = editor_col.child(
             col()
                 .key("completion-wrap")
-                .pl(44.0)
-                .pr(12.0)
-                .pb(8.0)
+                .pl(48.0)
+                .pr(16.0)
+                .pb(10.0)
                 .fill(t.input)
                 .child(popup),
         );
     }
 
-    // Integrated Editor Action Strip (40pt, flush with editor well)
+    // Material 3 Expressive Pill Action Strip (48pt, px(16.0))
     let is_running = s.active_query.is_some();
-    let run_btn = Button::new("Run")
+    let is_connected = s.active_connection.is_some();
+
+    let mut run_btn = Button::new("Run")
         .control_size(ControlSize::Regular)
         .icon(&icons::PLAY)
         .skin(t.primary_button_skin(k))
-        .disabled(s.active_connection.is_none())
+        .disabled(!is_connected)
         .shortcut("Ctrl+Enter")
         .on_press(|app: &mut PgnativeApp| app.execute_active_tab())
-        .build(k);
+        .build(k)
+        .h(34.0)
+        .px(18.0)
+        .radius(999.0)
+        .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT);
+
+    if is_connected {
+        run_btn = run_btn.shadow(4.0, 14.0, t.accent_shadow);
+    }
 
     let cancel_btn = if is_running {
         Button::new("Cancel")
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Regular)
             .icon(&icons::STOP)
             .skin(t.danger_button_skin(k))
             .shortcut("Esc")
             .on_press(|app: &mut PgnativeApp| app.cancel_active_query())
             .build(k)
+            .h(34.0)
+            .radius(999.0)
     } else {
         Button::new("Cancel")
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Regular)
             .icon(&icons::STOP)
             .variant(ButtonVariant::Ghost)
             .disabled(true)
             .shortcut("Esc")
             .on_press(|app: &mut PgnativeApp| app.cancel_active_query())
             .build(k)
+            .h(34.0)
+            .radius(999.0)
     };
 
     let (ln, col_pos) = caret_line_col(&tab.edit.text, tab.edit.focus);
     let meta_text = if is_running {
         format!("Running · Ln {ln}, Col {col_pos}")
-    } else if s.active_connection.is_none() {
+    } else if !is_connected {
         format!("Not connected · Ln {ln}, Col {col_pos}")
     } else {
         format!("Ctrl+Enter · Ln {ln}, Col {col_pos}")
@@ -385,8 +345,8 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let action_bar = row()
         .key("editor-action-bar")
         .w_full()
-        .h(40.0)
-        .px(12.0)
+        .h(48.0)
+        .px(16.0)
         .gap(8.0)
         .center_y()
         .fill(t.input)
@@ -403,11 +363,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     editor_col.child(action_bar)
 }
 
-fn build_completion_popup(
-    s: &PgnativeApp,
-    t: &crate::ui::theme::Theme,
-    tab: &EditorTab,
-) -> Option<El> {
+fn build_completion_popup(s: &PgnativeApp, t: &Theme, tab: &EditorTab) -> Option<El> {
     let schema = s.schema.as_deref()?;
     let engine = s.completion_engine_for(schema);
     let cursor_bytes = tab.edit.focus.min(tab.edit.text.len());
@@ -430,13 +386,17 @@ fn build_completion_popup(
         .key("completion-popup")
         .w_full()
         .max_w(360.0)
-        .fill(t.elevated)
-        .border(1.0, t.border)
-        .radius(t.radius_md)
-        .shadow(6.0, 20.0, t.shadow)
-        .px(4.0)
-        .py(4.0)
-        .gap(1.0)
+        .radius(14.0)
+        .continuous_corners()
+        .clip_rounded(14.0)
+        .backdrop_blur(BackdropBlur::new(22.0))
+        .fill(t.glass_popover_bg)
+        .gradient(t.glass_sheen_top, Color::TRANSPARENT)
+        .border(1.0, t.glass_modal_border)
+        .shadow(8.0, 28.0, t.modal_shadow)
+        .box_shadow(t.inset_top_highlight())
+        .padding(6.0)
+        .gap(2.0)
         .role("listbox")
         .label("SQL completions");
 
@@ -452,14 +412,15 @@ fn build_completion_popup(
         let item_row = row()
             .key(format!("completion-item-{idx}"))
             .w_full()
-            .h(28.0)
-            .px(8.0)
-            .radius(t.radius_sm)
+            .h(30.0)
+            .px(10.0)
+            .radius(8.0)
+            .continuous_corners()
             .center_y()
             .fill(if idx == 0 {
-                t.hover_surface
+                t.active_toggle_bg
             } else {
-                rune::Color::TRANSPARENT
+                Color::TRANSPARENT
             })
             .hover_fill(t.hover_surface)
             .cursor(Cursor::Pointer)
@@ -486,7 +447,7 @@ fn build_completion_popup(
 
     if completions.len() > 8 {
         box_el = box_el.child(
-            col().px(8.0).pt(2.0).child(
+            col().px(10.0).pt(2.0).child(
                 text(format!("+{} more", completions.len() - 8))
                     .font(TextStyle::new(11.0, 400.0).lh(15.0))
                     .color(t.text_faint),

@@ -1,9 +1,10 @@
-//! Query history panel backed by FTS search via `AppCommand::HistorySearch`.
+//! Query history floating card backed by FTS search via `AppCommand::HistorySearch`.
 
-use rune::{col, el, row, spacer, text, Cursor, El, ScrollSpec, TextStyle};
+use rune::{col, el, row, spacer, text, Color, Cursor, El, ScrollSpec, Span, TextStyle};
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Kit, TextInput};
 
+use crate::ui::theme::Theme;
 use crate::{AppCommand, PgnativeApp};
 
 /// Truncate a SQL history preview at 300 bytes on a valid UTF-8 char boundary.
@@ -19,55 +20,87 @@ fn truncate_preview(entry: &str) -> String {
     format!("{}...", &entry[..end])
 }
 
-/// Render the right-hand query history sidebar.
+/// Highlight all history entries once per `(history_results_gen, is_dark)` change.
+#[must_use]
+pub(crate) fn highlight_history_entries(
+    entries: &[String],
+    is_dark: bool,
+) -> Vec<(String, Vec<Span>)> {
+    let syntax_theme = Theme::cached_syntax_theme(is_dark);
+    let highlighter = Highlighter::builtin();
+    entries
+        .iter()
+        .map(|entry| {
+            let preview = truncate_preview(entry);
+            let highlights = highlighter.highlight(Some("sql"), &preview);
+            let spans = syntax_theme.spans(&highlights, 0);
+            (preview, spans)
+        })
+        .collect()
+}
+
+/// Render the floating right-hand query history squircle card.
 #[must_use]
 pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
-    let t = crate::ui::theme::Theme::for_kit(k);
-    let syntax_theme = t.syntax_theme();
+    let t = Theme::for_kit(k);
 
     let mut header = row()
         .key("history-header")
         .w_full()
-        .px(12.0)
-        .pt(12.0)
-        .pb(8.0)
+        .h(46.0)
+        .px(14.0)
         .center_y()
         .child(
             text("History")
-                .font(TextStyle::new(12.0, 500.0).lh(16.0))
-                .color(t.text_secondary),
+                .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                .color(t.text_primary),
         );
 
     if !s.history_results.is_empty() {
         header = header.child(spacer()).child(
-            text(format!("{}", s.history_results.len()))
-                .font(TextStyle::new(11.0, 500.0).mono().lh(16.0))
-                .color(t.text_faint),
+            row()
+                .h(20.0)
+                .px(8.0)
+                .center_y()
+                .radius(999.0)
+                .fill(t.field_bg)
+                .child(
+                    text(format!("{}", s.history_results.len()))
+                        .font(TextStyle::new(11.0, 500.0).mono().lh(14.0))
+                        .color(t.text_secondary),
+                ),
         );
     }
 
-    let search = col().key("history-search-wrap").px(10.0).pb(8.0).child(
-        TextInput::new(&s.history_edit)
-            .label("Search query history")
-            .placeholder("Search history...")
-            .width(None)
-            .clear_button()
-            .on_edit(|app: &mut PgnativeApp| &mut app.history_edit)
-            .on_change(|app: &mut PgnativeApp, _| {
-                app.history_query.clone_from(&app.history_edit.text);
-                app.controller.send_command(AppCommand::HistorySearch {
-                    query: app.history_query.clone(),
-                });
-            })
-            .on_action(|app: &mut PgnativeApp, _| {
-                app.history_edit.replace_text("");
-                app.history_query.clear();
-                app.controller.send_command(AppCommand::HistorySearch {
-                    query: String::new(),
-                });
-            })
-            .build(k),
-    );
+    let search_input = TextInput::new(&s.history_edit)
+        .label("Search query history")
+        .placeholder("Search history...")
+        .width(None)
+        .clear_button()
+        .on_edit(|app: &mut PgnativeApp| &mut app.history_edit)
+        .on_change(|app: &mut PgnativeApp, _| {
+            app.history_query.clone_from(&app.history_edit.text);
+            app.bump_history();
+            app.controller.send_command(AppCommand::HistorySearch {
+                query: app.history_query.clone(),
+            });
+        })
+        .on_action(|app: &mut PgnativeApp, _| {
+            app.history_edit.replace_text("");
+            app.history_query.clear();
+            app.bump_history();
+            app.controller.send_command(AppCommand::HistorySearch {
+                query: String::new(),
+            });
+        })
+        .build(k)
+        .radius(999.0);
+
+    let search = col()
+        .key("history-search-wrap")
+        .px(12.0)
+        .pb(10.0)
+        .child(search_input);
 
     let content = if s.history_results.is_empty() {
         let msg = if s.history_query.is_empty() {
@@ -75,34 +108,38 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
         } else {
             "No matching queries."
         };
-        col().key("history-empty").px(12.0).py(12.0).child(
+        col().key("history-empty").px(14.0).py(12.0).child(
             text(msg)
                 .font(TextStyle::new(12.0, 400.0).lh(18.0))
                 .color(t.text_faint)
                 .wrap(),
         )
     } else {
-        let mut list = col().key("history-list").w_full().px(6.0).pb(12.0);
-        for (idx, entry) in s.history_results.iter().enumerate() {
+        let cached_previews = s.highlighted_history_previews(t.is_dark);
+        let mut list = col().key("history-list").w_full().px(8.0).pb(12.0);
+        for (idx, (entry, (preview, spans))) in s
+            .history_results
+            .iter()
+            .zip(cached_previews.iter())
+            .enumerate()
+        {
             if idx > 0 {
                 list = list.child(
                     col()
                         .px(10.0)
                         .py(2.0)
                         .a11y_hidden()
-                        .child(el().w_full().h(1.0).fill(t.border.alpha(0.65))),
+                        .child(el().w_full().h(1.0).fill(t.border.alpha(0.55))),
                 );
             }
-            let preview = truncate_preview(entry);
-            let highlights = Highlighter::builtin().highlight(Some("sql"), &preview);
-            let spans = syntax_theme.spans(&highlights, 0);
             let full_sql = entry.clone();
             let item = col()
                 .key(format!("history-item-{idx}"))
                 .w_full()
-                .fill(rune::Color::TRANSPARENT)
+                .fill(Color::TRANSPARENT)
                 .hover_fill(t.hover_surface)
-                .radius(t.radius_sm)
+                .radius(10.0)
+                .continuous_corners()
                 .px(10.0)
                 .py(8.0)
                 .cursor(Cursor::Pointer)
@@ -113,10 +150,10 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
                     app.load_history_entry(&full_sql);
                 })
                 .child(
-                    text(preview)
+                    text(preview.as_str())
                         .font(TextStyle::new(11.5, 400.0).mono().lh(17.0))
                         .color(t.text_primary)
-                        .spans(spans)
+                        .spans(spans.clone())
                         .wrap(),
                 );
             list = list.child(item);
@@ -125,11 +162,16 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
     };
 
     col()
-        .key("history-panel")
         .w(272.0)
         .h_full()
         .min_h(0.0)
+        .radius(16.0)
+        .continuous_corners()
+        .clip_rounded(16.0)
         .fill(t.panel)
+        .border(1.0, t.glass_border)
+        .shadow(4.0, 20.0, t.card_shadow)
+        .box_shadow(t.inset_top_highlight())
         .child(header)
         .child(search)
         .child(

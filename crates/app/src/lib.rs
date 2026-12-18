@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,10 +20,10 @@ use pgnative_results::viewport::ViewportState;
 use pgnative_schema::completion::CompletionEngine;
 use pgnative_schema::model::SchemaModel;
 use rune::{
-    col, el, icon, row, spacer, text, App, AppSpec, Color, ColorScheme, Cursor, Cx, El, Key,
-    KeyEvent, TextEdit, TextStyle, Tx, Waker,
+    col, el, icon, row, spacer, text, App, AppSpec, BackdropBlur, Color, ColorScheme, Cursor, Cx,
+    El, Key, KeyEvent, TextEdit, TextStyle, Tx, Waker,
 };
-use rune_kit::{root, Button, ButtonVariant, ControlSize, Dialog};
+use rune_kit::{root, Button, ControlSize};
 use secrecy::SecretString;
 use uuid::Uuid;
 
@@ -519,6 +520,10 @@ pub fn delete_password(id: ConnectionId) -> Result<(), pgnative_storage::keychai
 // Rune UI Application State
 // ---------------------------------------------------------------------------
 
+/// Cached syntax-highlighted history previews `(preview_text, syntax_spans)`.
+type HighlightedHistory = Rc<[(String, Vec<rune::Span>)]>;
+type HistoryHighlightCache = RefCell<Option<(u64, bool, HighlightedHistory)>>;
+
 /// Top-level Rune application state wiring explorer, editor, results,
 /// connections, history, and transaction dialogs.
 #[allow(clippy::struct_excessive_bools)]
@@ -559,11 +564,13 @@ pub struct PgnativeApp {
     pub connection_form: crate::ui::connections::ConnectionForm,
     /// Interactive Rune text edit buffers for the connection form.
     pub connection_edits: crate::ui::connections::ConnectionFormEdits,
-    /// Whether the bottom connections drawer is open.
+    /// Whether the floating Liquid Glass connections modal sheet is open.
     pub connections_open: bool,
+    /// Whether the connections modal is showing manual fields (`true`) vs Connection URL (`false`).
+    pub connect_mode_manual: bool,
     /// Whether the left schema explorer sidebar is visible.
     pub explorer_open: bool,
-    /// Whether the right history panel is visible.
+    /// Whether the right floating history card is visible.
     pub history_open: bool,
     /// Currently selected 0-based row index in the results grid.
     pub selected_row: Option<usize>,
@@ -585,7 +592,16 @@ pub struct PgnativeApp {
     pub export_status: Option<String>,
     /// Shared bounded result store populated by the async execution layer.
     pub store: Arc<RwLock<ResultStore>>,
+    /// Monotonic generation counter for the schema explorer subtree memo.
+    pub explorer_gen: u64,
+    /// Monotonic generation counter for the query history subtree memo.
+    pub history_gen: u64,
+    /// Monotonic generation counter for cached highlighted history entries.
+    history_results_gen: u64,
+    /// Monotonic generation counter for the results grid subtree memo.
+    pub results_gen: u64,
     completion_cache: RefCell<Option<(usize, Arc<CompletionEngine>)>>,
+    history_highlight_cache: HistoryHighlightCache,
     runtime_handle: Option<tokio::task::JoinHandle<()>>,
     last_editor_persist: Instant,
 }
@@ -634,8 +650,9 @@ impl PgnativeApp {
             connection_form,
             connection_edits,
             connections_open: false,
+            connect_mode_manual: false,
             explorer_open: true,
-            history_open: true,
+            history_open: false,
             selected_row: None,
             connect_error: None,
             query_error: None,
@@ -646,7 +663,12 @@ impl PgnativeApp {
             last_completed_query: None,
             export_status: None,
             store,
+            explorer_gen: 0,
+            history_gen: 0,
+            history_results_gen: 0,
+            results_gen: 0,
             completion_cache: RefCell::new(None),
+            history_highlight_cache: RefCell::new(None),
             runtime_handle: None,
             last_editor_persist: Instant::now()
                 .checked_sub(Duration::from_secs(1))
@@ -702,16 +724,54 @@ impl PgnativeApp {
         }
     }
 
+    /// Invalidate the memoized schema explorer subtree.
+    pub fn bump_explorer(&mut self) {
+        self.explorer_gen = self.explorer_gen.wrapping_add(1);
+    }
+
+    /// Invalidate the memoized query history subtree.
+    pub fn bump_history(&mut self) {
+        self.history_gen = self.history_gen.wrapping_add(1);
+    }
+
+    /// Invalidate the memoized results grid subtree.
+    pub fn bump_results(&mut self) {
+        self.results_gen = self.results_gen.wrapping_add(1);
+    }
+
+    /// Return cached syntax-highlighted history previews, recomputing only when
+    /// history results or theme change.
+    #[must_use]
+    pub(crate) fn highlighted_history_previews(&self, is_dark: bool) -> HighlightedHistory {
+        let mut cache = self.history_highlight_cache.borrow_mut();
+        if let Some((gen, cached_dark, ref entries)) = *cache {
+            if gen == self.history_results_gen && cached_dark == is_dark {
+                return Rc::clone(entries);
+            }
+        }
+        let highlighted: HighlightedHistory = Rc::from(
+            crate::ui::history_panel::highlight_history_entries(&self.history_results, is_dark),
+        );
+        *cache = Some((self.history_results_gen, is_dark, Rc::clone(&highlighted)));
+        highlighted
+    }
+
     /// Drain all pending [`AppEvent`]s and return `true` if any state changed.
     pub fn poll_events(&mut self) -> bool {
         let events = self.controller.drain_events();
         if events.is_empty() {
             return false;
         }
+        let mut explorer_dirty = false;
+        let mut history_dirty = false;
+        let mut history_results_dirty = false;
+        let mut results_dirty = false;
+
         for ev in events {
             match ev {
                 AppEvent::SchemaUpdated { model, .. } => {
                     self.schema = Some(model);
+                    explorer_dirty = true;
                 }
                 AppEvent::ConnectionStateChanged { id, state } => {
                     if state == "connected" {
@@ -727,6 +787,7 @@ impl PgnativeApp {
                             self.pending_disconnect = None;
                         }
                     }
+                    results_dirty = true;
                     tracing::info!(state = %state, "connection state");
                 }
                 AppEvent::Error { op, message } => {
@@ -737,15 +798,19 @@ impl PgnativeApp {
                             self.history_results =
                                 message.split("\n---\n").map(ToOwned::to_owned).collect();
                         }
+                        history_dirty = true;
+                        history_results_dirty = true;
                     } else {
                         if op == "connect" {
                             self.connect_error = Some(message.clone());
                         }
                         if op == "export" {
                             self.export_status = Some(message.clone());
+                            results_dirty = true;
                         }
                         if op == "execute" || op == "query" || op == "commit" || op == "rollback" {
                             self.query_error = Some(message.clone());
+                            results_dirty = true;
                         }
                         tracing::warn!(op = %op, message = %message, "app error");
                     }
@@ -756,15 +821,19 @@ impl PgnativeApp {
                 AppEvent::PreferencesRestored { ui_state } => {
                     self.explorer_filter.replace_text(&ui_state.search);
                     self.ui_state = ui_state;
+                    explorer_dirty = true;
                 }
                 AppEvent::HistoryResults { results } => {
                     self.history_results = results;
+                    history_dirty = true;
+                    history_results_dirty = true;
                 }
                 AppEvent::QueryProgress { query_id, .. } => {
                     self.active_query = Some(query_id);
                     self.last_completed_query = None;
                     self.query_error = None;
                     self.selected_row = None;
+                    results_dirty = true;
                 }
                 AppEvent::QueryFinished {
                     query_id, success, ..
@@ -776,11 +845,26 @@ impl PgnativeApp {
                         self.last_completed_query = Some(query_id);
                         self.query_error = None;
                     }
+                    results_dirty = true;
                 }
                 AppEvent::ExportProgress { written, path, .. } => {
                     self.export_status = Some(format!("Exported {written} rows to {path}"));
+                    results_dirty = true;
                 }
             }
+        }
+
+        if explorer_dirty {
+            self.bump_explorer();
+        }
+        if history_dirty {
+            self.bump_history();
+        }
+        if history_results_dirty {
+            self.history_results_gen = self.history_results_gen.wrapping_add(1);
+        }
+        if results_dirty {
+            self.bump_results();
         }
         true
     }
@@ -913,17 +997,24 @@ impl PgnativeApp {
         let Some(tab_id) = self.active_tab.clone() else {
             return;
         };
-        let Some(tab) = self.editor_tabs.get(&tab_id) else {
+        let Some((tab_id, sql)) = self
+            .editor_tabs
+            .get(&tab_id)
+            .map(|tab| (tab.id.clone(), tab.content.clone()))
+        else {
             return;
         };
         let Some(conn_id) = self.active_connection else {
             self.query_error = Some("Not connected. Open Connections to connect first.".into());
+            self.bump_results();
             return;
         };
-        self.selected_row = None;
+        if self.selected_row.take().is_some() {
+            self.bump_results();
+        }
         self.controller.send_command(AppCommand::Execute {
-            tab: tab.id.clone(),
-            sql: tab.content.clone(),
+            tab: tab_id,
+            sql,
             connection: conn_id,
         });
     }
@@ -1043,31 +1134,151 @@ impl PgnativeApp {
         }
     }
 
-    /// Root Rune view function.
-    #[must_use]
-    pub fn view(s: &Self, cx: &mut Cx<Self>) -> El {
-        let is_dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
-        let t = if is_dark {
-            crate::ui::theme::Theme::dark()
-        } else {
-            crate::ui::theme::Theme::light()
-        };
-        let k = t.kit();
-        let mut layer: Vec<El> = Vec::new();
+    fn build_workspace_header(&self, t: &crate::ui::theme::Theme) -> El {
+        let is_connected = self.active_connection.is_some();
+        let show_close = self.tab_order.len() > 1;
 
-        // Top command bar
-        let is_connected = s.active_connection.is_some();
+        let mut header = row()
+            .key("workspace-header")
+            .w_full()
+            .h(48.0)
+            .px(14.0)
+            .gap(10.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border);
+
+        if !self.explorer_open {
+            header = header.child(
+                row()
+                    .key("reopen-explorer-btn")
+                    .size(32.0, 32.0)
+                    .radius(999.0)
+                    .center()
+                    .hover_fill(t.hover_surface)
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label("Open Explorer sidebar")
+                    .hit()
+                    .on_press(|app: &mut Self| {
+                        app.explorer_open = true;
+                    })
+                    .child(
+                        icon(&crate::ui::icons::SIDEBAR_LEFT, 15.0)
+                            .color(t.text_secondary)
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+
+        // Material 3 Expressive Pill Tab Switcher
+        let mut tab_capsule = row()
+            .key("editor-tabs")
+            .padding(3.0)
+            .gap(2.0)
+            .center_y()
+            .radius(999.0)
+            .fill(t.field_bg);
+
+        for tab_id in &self.tab_order {
+            let active = self.active_tab.as_deref() == Some(tab_id.as_str());
+            let id_for_click = tab_id.clone();
+
+            let mut tab_pill = row()
+                .key(format!("tab-btn-{tab_id}"))
+                .h(28.0)
+                .px(12.0)
+                .gap(6.0)
+                .center_y()
+                .radius(999.0)
+                .fill(if active {
+                    t.elevated
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(if active { t.elevated } else { t.hover_surface })
+                .cursor(Cursor::Pointer)
+                .role("tab")
+                .a11y_selected(active)
+                .label(format!("SQL tab {tab_id}"))
+                .hit()
+                .on_press(move |app: &mut Self| {
+                    app.active_tab = Some(id_for_click.clone());
+                    app.ui_state.active_tab = Some(id_for_click.clone());
+                })
+                .child(
+                    text(tab_id.as_str())
+                        .font(TextStyle::new(12.0, if active { 600.0 } else { 500.0 }).lh(16.0))
+                        .color(if active {
+                            t.text_primary
+                        } else {
+                            t.text_secondary
+                        }),
+                );
+
+            if active {
+                tab_pill = tab_pill.border(1.0, t.glass_border);
+            }
+
+            if show_close {
+                let id_for_close = tab_id.clone();
+                tab_pill = tab_pill.child(
+                    row()
+                        .key(format!("tab-close-{tab_id}"))
+                        .size(16.0, 16.0)
+                        .radius(999.0)
+                        .center()
+                        .hover_fill(t.hover_surface)
+                        .cursor(Cursor::Pointer)
+                        .role("button")
+                        .label(format!("Close {tab_id}"))
+                        .hit()
+                        .on_press(move |app: &mut Self| {
+                            app.close_tab(&id_for_close);
+                        })
+                        .child(
+                            icon(&crate::ui::icons::CLOSE, 10.0)
+                                .color(t.text_faint)
+                                .a11y_hidden(),
+                        ),
+                );
+            }
+
+            tab_capsule = tab_capsule.child(tab_pill);
+        }
+
+        let new_tab_btn = row()
+            .key("tab-add-btn")
+            .size(28.0, 28.0)
+            .radius(999.0)
+            .center()
+            .hover_fill(t.hover_surface)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label("New SQL tab")
+            .hit()
+            .on_press(|app: &mut Self| app.create_new_tab())
+            .child(
+                icon(&crate::ui::icons::PLUS, 13.0)
+                    .color(t.text_secondary)
+                    .a11y_hidden(),
+            );
+
+        tab_capsule = tab_capsule.child(new_tab_btn);
+
+        // Floating Liquid Glass Connection Capsule
         let conn_dot_color = if is_connected {
             t.success
         } else {
             t.text_faint
         };
         let conn_name = if is_connected {
-            s.active_connection_name.as_deref().unwrap_or("Connected")
+            self.active_connection_name
+                .as_deref()
+                .unwrap_or("Connected")
         } else {
             "Connect"
         };
-        let chevron_icon = if s.connections_open {
+        let chevron_icon = if self.connections_open {
             &crate::ui::icons::CHEVRON_UP
         } else {
             &crate::ui::icons::CHEVRON_DOWN
@@ -1075,24 +1286,26 @@ impl PgnativeApp {
 
         let status_pill = row()
             .key("conn-status-pill")
-            .h(28.0)
-            .px(10.0)
+            .h(32.0)
+            .px(12.0)
             .gap(7.0)
             .center_y()
             .radius(999.0)
-            .fill(if s.connections_open {
+            .fill(if self.connections_open {
                 t.active_toggle_bg
             } else {
-                t.field_bg
+                t.glass_pill_bg
             })
-            .hover_fill(if s.connections_open {
+            .gradient(t.glass_sheen_top, Color::TRANSPARENT)
+            .border(1.0, t.glass_border)
+            .hover_fill(if self.connections_open {
                 t.active_toggle_bg
             } else {
                 t.hover_surface
             })
             .cursor(Cursor::Pointer)
             .role("button")
-            .a11y_selected(s.connections_open)
+            .a11y_selected(self.connections_open)
             .label(format!("Connection: {conn_name}"))
             .hit()
             .on_press(|app: &mut Self| {
@@ -1115,34 +1328,19 @@ impl PgnativeApp {
             )
             .child(icon(chevron_icon, 12.0).color(t.text_faint).a11y_hidden());
 
-        let brand = text("pgNative")
-            .key("brand-mark")
-            .font(TextStyle::new(14.0, 500.0).lh(18.0))
-            .color(t.text_primary);
+        header = header.child(tab_capsule).child(spacer()).child(status_pill);
 
-        let mut top_bar = row()
-            .key("top-bar")
-            .w_full()
-            .h(44.0)
-            .px(14.0)
-            .gap(10.0)
-            .center_y()
-            .fill(t.panel)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(brand)
-            .child(el().w(1.0).h(16.0).fill(t.border).a11y_hidden())
-            .child(status_pill);
-
-        if let Some((badge_label, badge_color)) = s.tx_badge(&t) {
-            top_bar = top_bar.child(
+        if let Some((badge_label, badge_color)) = self.tx_badge(t) {
+            header = header.child(
                 row()
                     .key("tx-badge")
-                    .h(24.0)
+                    .h(26.0)
                     .px(9.0)
                     .gap(6.0)
                     .center_y()
                     .radius(999.0)
                     .fill(t.field_bg)
+                    .border(1.0, t.glass_border)
                     .child(
                         el().size(6.0, 6.0)
                             .radius(3.0)
@@ -1151,173 +1349,277 @@ impl PgnativeApp {
                     )
                     .child(
                         text(badge_label)
-                            .font(TextStyle::new(11.5, 500.0).mono().lh(14.0))
-                            .color(t.text_secondary),
+                            .font(TextStyle::new(11.5, 600.0).mono().lh(14.0))
+                            .color(t.text_primary),
                     ),
             );
         }
 
-        let theme_label = if t.is_dark { "Light" } else { "Dark" };
-        let theme_icon = if t.is_dark {
-            &crate::ui::icons::SUN
-        } else {
-            &crate::ui::icons::MOON
-        };
+        // Quiet circular icon-only buttons: Refresh (F5) & History toggle
+        let mut refresh_btn = row()
+            .key("header-refresh-btn")
+            .size(32.0, 32.0)
+            .radius(999.0)
+            .center()
+            .role("button")
+            .label("Refresh schema (F5)")
+            .child(
+                icon(&crate::ui::icons::REFRESH, 14.5)
+                    .color(if is_connected {
+                        t.text_secondary
+                    } else {
+                        t.text_faint.alpha(0.5)
+                    })
+                    .a11y_hidden(),
+            );
+        if is_connected {
+            refresh_btn = refresh_btn
+                .hover_fill(t.hover_surface)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .on_press(|app: &mut Self| {
+                    if let Some(id) = app.active_connection {
+                        app.controller
+                            .send_command(AppCommand::RefreshSchema { connection: id });
+                    }
+                });
+        }
 
-        top_bar = top_bar
-            .child(spacer())
+        let history_btn = row()
+            .key("header-history-btn")
+            .size(32.0, 32.0)
+            .radius(999.0)
+            .center()
+            .fill(if self.history_open {
+                t.active_toggle_bg
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(if self.history_open {
+                t.active_toggle_bg
+            } else {
+                t.hover_surface
+            })
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .a11y_selected(self.history_open)
+            .label("Toggle Query History")
+            .hit()
+            .on_press(|app: &mut Self| {
+                app.history_open = !app.history_open;
+            })
             .child(
-                Button::new("Explorer")
-                    .control_size(ControlSize::Small)
-                    .icon(&crate::ui::icons::SIDEBAR_LEFT)
-                    .skin(t.toolbar_toggle_skin(&k, s.explorer_open))
-                    .pressed(s.explorer_open)
-                    .on_press(|app: &mut Self| {
-                        app.explorer_open = !app.explorer_open;
+                icon(&crate::ui::icons::SIDEBAR_RIGHT, 15.0)
+                    .color(if self.history_open {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
                     })
-                    .build(&k),
-            )
-            .child(
-                Button::new("History")
-                    .control_size(ControlSize::Small)
-                    .icon(&crate::ui::icons::SIDEBAR_RIGHT)
-                    .skin(t.toolbar_toggle_skin(&k, s.history_open))
-                    .pressed(s.history_open)
-                    .on_press(|app: &mut Self| {
-                        app.history_open = !app.history_open;
-                    })
-                    .build(&k),
-            )
-            .child(el().w(1.0).h(16.0).fill(t.border).a11y_hidden())
-            .child(
-                Button::new("Refresh")
-                    .control_size(ControlSize::Small)
-                    .icon(&crate::ui::icons::REFRESH)
-                    .variant(ButtonVariant::Ghost)
-                    .disabled(!is_connected)
-                    .shortcut("F5")
-                    .on_press(|app: &mut Self| {
-                        if let Some(id) = app.active_connection {
-                            app.controller
-                                .send_command(AppCommand::RefreshSchema { connection: id });
-                        }
-                    })
-                    .build(&k),
-            )
-            .child(
-                Button::new(theme_label)
-                    .control_size(ControlSize::Small)
-                    .icon(theme_icon)
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(|app: &mut Self, tx: &mut Tx| app.toggle_theme(tx))
-                    .build(&k),
+                    .a11y_hidden(),
             );
 
-        // Main horizontal workspace: Optional Explorer | Editor + Results | Optional History
+        header.child(refresh_btn).child(history_btn)
+    }
+
+    fn push_tx_disconnect_modal(
+        id: ConnectionId,
+        t: &crate::ui::theme::Theme,
+        k: &rune_kit::Kit,
+        layer: &mut Vec<El>,
+    ) {
+        let footer = row()
+            .key("tx-dialog-actions")
+            .w_full()
+            .pt(4.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                Button::new("Commit + disconnect")
+                    .control_size(ControlSize::Regular)
+                    .skin(t.primary_button_skin(k))
+                    .on_press(move |app: &mut Self| {
+                        app.controller
+                            .send_command(AppCommand::ResolveTransaction { id, commit: true });
+                    })
+                    .build(k)
+                    .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
+                    .shadow(4.0, 14.0, t.accent_shadow),
+            )
+            .child(
+                Button::new("Rollback + disconnect")
+                    .control_size(ControlSize::Regular)
+                    .skin(t.danger_button_skin(k))
+                    .on_press(move |app: &mut Self| {
+                        app.controller
+                            .send_command(AppCommand::ResolveTransaction { id, commit: false });
+                    })
+                    .build(k),
+            )
+            .child(spacer())
+            .child(
+                Button::new("Keep open")
+                    .control_size(ControlSize::Regular)
+                    .skin(t.tonal_button_skin(k))
+                    .on_press(|app: &mut Self| {
+                        app.pending_disconnect = None;
+                    })
+                    .build(k),
+            );
+
+        let modal_card = col()
+            .key("tx-disconnect-dialog")
+            .w(500.0)
+            .radius(22.0)
+            .continuous_corners()
+            .clip_rounded(22.0)
+            .backdrop_blur(BackdropBlur::new(28.0))
+            .fill(t.glass_modal_bg)
+            .gradient(t.glass_sheen_top, Color::TRANSPARENT)
+            .border(1.0, t.glass_modal_border)
+            .shadow(18.0, 48.0, t.modal_shadow)
+            .box_shadow(t.inset_top_highlight())
+            .padding(22.0)
+            .gap(14.0)
+            .role("alertdialog")
+            .label("Transaction active")
+            .hit()
+            .child(
+                text("Transaction active")
+                    .font(TextStyle::new(16.0, 600.0).lh(22.0))
+                    .color(t.text_primary),
+            )
+            .child(
+                text(
+                    "This connection has an open transaction. Commit or roll it back before disconnecting, or keep the session open.",
+                )
+                .font(TextStyle::new(13.0, 400.0).lh(20.0))
+                .color(t.text_secondary)
+                .wrap(),
+            )
+            .child(footer);
+
+        let overlay = el()
+            .key("tx-disconnect-overlay")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .child(
+                el().key("tx-disconnect-scrim")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(t.scrim)
+                    .hit()
+                    .on_press(|app: &mut Self| {
+                        app.pending_disconnect = None;
+                    }),
+            )
+            .child(
+                col()
+                    .key("tx-disconnect-center")
+                    .w_full()
+                    .h_full()
+                    .center()
+                    .padding(24.0)
+                    .child(modal_card),
+            );
+
+        layer.push(overlay);
+    }
+
+    /// Root Rune view function.
+    #[must_use]
+    pub fn view(s: &Self, cx: &mut Cx<Self>) -> El {
+        let is_dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
+        let t = if is_dark {
+            crate::ui::theme::Theme::dark()
+        } else {
+            crate::ui::theme::Theme::light()
+        };
+        let k = crate::ui::theme::Theme::cached_kit(is_dark);
+        let is_connected = s.active_connection.is_some();
+        let mut layer: Vec<El> = Vec::new();
+
+        // Compute inner width available to the floating workspace card for virtualized results.
         let (win_w, _) = cx.window_size();
-        let sidebars_w = (if s.explorer_open { 257.0 } else { 0.0 })
-            + (if s.history_open { 273.0 } else { 0.0 });
+        let sidebars_w = 16.0
+            + (if s.explorer_open { 256.0 } else { 0.0 })
+            + (if s.history_open { 280.0 } else { 0.0 });
         let center_min_w = (win_w - sidebars_w).max(0.0);
 
-        let center_col = col()
+        let results_view = rune::memo(
+            "results-section",
+            (s.results_gen, is_dark, center_min_w.to_bits()),
+            || crate::ui::results::view_results(s, k, center_min_w),
+        );
+
+        let workspace_card = col()
             .key("center-workspace")
             .grow(1.0)
             .shrink()
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
-            .child(crate::ui::editor::view_editor(s, &k, &mut layer))
-            .child(crate::ui::results::view_results(s, &k, center_min_w));
+            .radius(16.0)
+            .continuous_corners()
+            .clip_rounded(16.0)
+            .fill(t.panel)
+            .border(1.0, t.glass_border)
+            .shadow(4.0, 20.0, t.card_shadow)
+            .box_shadow(t.inset_top_highlight())
+            .child(s.build_workspace_header(&t))
+            .child(crate::ui::editor::view_editor(s, k, &mut layer))
+            .child(results_view);
 
-        let v_divider = |key: &'static str| el().key(key).w(1.0).h_full().fill(t.border);
-
-        let mut main_row = row()
-            .key("main-workspace")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0);
-
-        if s.explorer_open {
-            main_row = main_row
-                .child(crate::ui::explorer::view_explorer(s, &k))
-                .child(v_divider("div-left"));
-        }
-
-        main_row = main_row.child(center_col);
-
-        if s.history_open {
-            main_row = main_row
-                .child(v_divider("div-right"))
-                .child(crate::ui::history_panel::view_history(s, &k));
-        }
-
-        let mut body = col()
+        let mut shell = row()
             .key("app-shell")
             .w_full()
             .h_full()
+            .padding(8.0)
+            .gap(8.0)
             .fill(t.app_bg)
-            .child(top_bar)
-            .child(main_row);
+            .motion(rune::tok::motion::SNAPPY);
+
+        if s.explorer_open {
+            let explorer_view = rune::memo(
+                "explorer-panel",
+                (
+                    s.explorer_gen,
+                    is_dark,
+                    is_connected,
+                    s.explorer_filter.focused,
+                    s.explorer_filter.anchor,
+                    s.explorer_filter.focus,
+                    s.explorer_filter.text.len(),
+                ),
+                || crate::ui::explorer::view_explorer(s, k),
+            );
+            shell = shell.child(explorer_view);
+        }
+
+        shell = shell.child(workspace_card);
+
+        if s.history_open {
+            let history_view = rune::memo(
+                "history-panel",
+                (
+                    s.history_gen,
+                    is_dark,
+                    s.history_edit.focused,
+                    s.history_edit.anchor,
+                    s.history_edit.focus,
+                    s.history_edit.text.len(),
+                ),
+                || crate::ui::history_panel::view_history(s, k),
+            );
+            shell = shell.child(history_view);
+        }
 
         if s.connections_open {
-            body = body.child(crate::ui::connections::view_connections(s, &k, &mut layer));
+            crate::ui::connections::push_connections_modal(s, k, &mut layer);
         }
 
-        // Modal TX Disconnect Decision Dialog
         if let Some(id) = s.pending_disconnect {
-            let footer = row()
-                .key("tx-dialog-actions")
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    Button::new("Commit + disconnect")
-                        .control_size(ControlSize::Regular)
-                        .skin(t.primary_button_skin(&k))
-                        .on_press(move |app: &mut Self| {
-                            app.controller
-                                .send_command(AppCommand::ResolveTransaction { id, commit: true });
-                        })
-                        .build(&k),
-                )
-                .child(
-                    Button::new("Rollback + disconnect")
-                        .control_size(ControlSize::Regular)
-                        .skin(t.danger_button_skin(&k))
-                        .on_press(move |app: &mut Self| {
-                            app.controller
-                                .send_command(AppCommand::ResolveTransaction { id, commit: false });
-                        })
-                        .build(&k),
-                )
-                .child(spacer())
-                .child(
-                    Button::new("Keep open")
-                        .control_size(ControlSize::Regular)
-                        .variant(ButtonVariant::Outline)
-                        .on_press(|app: &mut Self| {
-                            app.pending_disconnect = None;
-                        })
-                        .build(&k),
-                );
-
-            Dialog::alert("tx-disconnect-dialog", "Transaction active")
-                .open(true)
-                .width(460.0)
-                .fit()
-                .body_padded(true)
-                .description(
-                    "This connection has an open transaction. Commit or roll it back before disconnecting, or keep the session open.",
-                )
-                .footer(footer)
-                .on_close(|app: &mut Self| {
-                    app.pending_disconnect = None;
-                })
-                .build(&k, &mut layer);
+            Self::push_tx_disconnect_modal(id, &t, k, &mut layer);
         }
 
-        root(body, layer)
+        root(shell, layer)
     }
 }
 
@@ -1338,6 +1640,11 @@ pub fn handle_key_capture(s: &mut PgnativeApp, ev: &KeyEvent, _tx: &mut Tx) -> b
     if ev.key == Key::Escape {
         if s.pending_disconnect.is_some() {
             s.pending_disconnect = None;
+            return true;
+        }
+        if s.connections_open {
+            s.connections_open = false;
+            s.connection_edits.ssl_open = false;
             return true;
         }
         if s.active_query.is_some() {
@@ -1588,6 +1895,10 @@ fn populate_connected_state(s: &mut PgnativeApp) -> ConnectionId {
     drop(store);
 
     s.last_completed_query = Some(QueryId(Uuid::new_v4()));
+    s.bump_explorer();
+    s.bump_history();
+    s.history_results_gen = s.history_results_gen.wrapping_add(1);
+    s.bump_results();
     conn_id
 }
 
@@ -1595,7 +1906,9 @@ fn scene_empty(_s: &mut PgnativeApp) {}
 
 fn scene_connected(s: &mut PgnativeApp) {
     let _ = populate_connected_state(s);
+    s.history_open = true;
     s.selected_row = Some(1);
+    s.bump_results();
 }
 
 fn scene_completions(s: &mut PgnativeApp) {
@@ -1612,6 +1925,7 @@ fn scene_completions(s: &mut PgnativeApp) {
 
 fn scene_connections(s: &mut PgnativeApp) {
     s.connections_open = true;
+    s.connect_mode_manual = true;
     s.connection_form.name = "Staging Analytics".into();
     s.connection_form.host = "db.staging.internal".into();
     s.connection_form.port = 5432;
@@ -1647,6 +1961,78 @@ fn scene_error(s: &mut PgnativeApp) {
         "ERROR: column \"usr_id\" does not exist\nLINE 3: WHERE usr_id = 42\nHINT: Perhaps you meant to reference the column \"orders.user_id\"."
             .into(),
     );
+    s.bump_results();
+}
+
+fn scene_stress_50k(s: &mut PgnativeApp) {
+    let _ = populate_connected_state(s);
+    s.history_open = true;
+
+    // 20 realistic SQL history entries
+    let base_queries = [
+        "SELECT u.id, u.email, u.full_name, u.is_active, count(o.id) AS orders FROM public.users u LEFT JOIN public.orders o ON o.user_id = u.id GROUP BY u.id ORDER BY u.id LIMIT 50000;",
+        "SELECT day, order_count, gross_usd FROM analytics.daily_revenue WHERE day >= current_date - interval '30 days' ORDER BY day DESC;",
+        "SELECT status, count(*) AS cnt, sum(total_cents) / 100.0 AS gross FROM public.orders GROUP BY status ORDER BY cnt DESC;",
+        "SELECT id, email, created_at FROM public.users WHERE is_active = true ORDER BY created_at DESC LIMIT 100;",
+        "SELECT format_currency(sum(total_cents) / 100.0) AS total_revenue FROM public.orders WHERE status = 'paid';",
+    ];
+    s.history_results = (0..20)
+        .map(|i| {
+            format!(
+                "-- query #{}\n{}",
+                i + 1,
+                base_queries[i % base_queries.len()]
+            )
+        })
+        .collect();
+    s.history_results_gen = s.history_results_gen.wrapping_add(1);
+    s.bump_history();
+
+    let mut store = s.store.write();
+    store.clear();
+    store.set_columns(vec![
+        "id".into(),
+        "email".into(),
+        "full_name".into(),
+        "is_active".into(),
+        "orders".into(),
+    ]);
+
+    let first_names: [&[u8]; 8] = [
+        b"Ada Lovelace",
+        b"Grace Hopper",
+        b"Linus Torvalds",
+        b"Margaret Hamilton",
+        b"Ken Thompson",
+        b"Barbara Liskov",
+        b"Donald Knuth",
+        b"Radia Perlman",
+    ];
+    let mut rows = Vec::with_capacity(50_000);
+    for i in 0..50_000_i64 {
+        let idx = usize::try_from(i).unwrap_or(0);
+        let email = format!("user{i}@example.com");
+        let name_cell = if i % 17 == 0 {
+            CellValue::Null
+        } else {
+            CellValue::Text(bytes::Bytes::from_static(
+                first_names[idx % first_names.len()],
+            ))
+        };
+        rows.push(Row::new(vec![
+            CellValue::BigInt(1000 + i),
+            CellValue::Text(bytes::Bytes::from(email)),
+            name_cell,
+            CellValue::Bool(i % 5 != 0),
+            CellValue::BigInt((i * 7) % 120),
+        ]));
+    }
+    store.push_batch(rows);
+    store.complete();
+    drop(store);
+
+    s.selected_row = Some(2);
+    s.bump_results();
 }
 
 type SceneEntry = (&'static str, fn(&mut PgnativeApp));
@@ -1658,6 +2044,7 @@ static SCENES: &[SceneEntry] = &[
     ("connections", scene_connections),
     ("tx-dialog", scene_tx_dialog),
     ("error", scene_error),
+    ("stress-50k", scene_stress_50k),
 ];
 
 /// Build the Rune [`AppSpec`] for pgNative (used by both native launch and headless tests).
@@ -1824,5 +2211,70 @@ mod tests {
                 "scene {name} should have an active tab"
             );
         }
+    }
+
+    #[test]
+    fn headless_60fps_frame_budget_under_50k_rows() {
+        let mut rt = App::new(app_spec())
+            .on_key_capture(handle_key_capture)
+            .headless_runtime((1280.0, 800.0), rune::Env::default());
+
+        scene_stress_50k(&mut rt.state);
+        assert_eq!(rt.state.store.read().len(), 50_000);
+
+        // Warmup frames (initial kit/layout/memo population)
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+
+        let mut frame_times = Vec::with_capacity(60);
+        for frame_idx in 0..60_usize {
+            match frame_idx % 3 {
+                0 => {
+                    // Vertical wheel scroll over the results viewport
+                    rt.wheel_event(
+                        rune::WheelEvent::new(0.0, -180.0)
+                            .at(640.0, 600.0)
+                            .phase(rune::GesturePhase::Moved)
+                            .precise(true)
+                            .notch(false),
+                    );
+                }
+                1 => {
+                    // Typing in the active SQL editor tab (results/explorer/history memos hit)
+                    if let Some(tab) = rt.state.editor_tabs.get_mut("tab-1") {
+                        tab.edit.text.push(' ');
+                        let len = tab.edit.text.len();
+                        tab.edit.set_caret(len);
+                    }
+                    rt.state.on_editor_changed("tab-1");
+                }
+                _ => {
+                    // Row selection change in the virtualized grid
+                    rt.state.selected_row = Some(frame_idx * 10);
+                    rt.state.bump_results();
+                }
+            }
+
+            let t0 = Instant::now();
+            rt.frame(1.0 / 60.0);
+            frame_times.push(t0.elapsed());
+        }
+
+        frame_times.sort_unstable();
+        let p50 = frame_times[frame_times.len() / 2];
+        let p95 = frame_times[(frame_times.len() * 95) / 100];
+        eprintln!(
+            "stress-50k 60-frame benchmark: p50={:.2}ms p95={:.2}ms max={:.2}ms",
+            p50.as_secs_f64() * 1000.0,
+            p95.as_secs_f64() * 1000.0,
+            frame_times.last().unwrap().as_secs_f64() * 1000.0,
+        );
+
+        let budget_ms = if cfg!(debug_assertions) { 250.0 } else { 16.67 };
+        assert!(
+            p95.as_secs_f64() * 1000.0 < budget_ms,
+            "p95 frame time {:.2}ms exceeded {budget_ms}ms budget",
+            p95.as_secs_f64() * 1000.0
+        );
     }
 }
