@@ -1,5 +1,5 @@
-//! SQL editor line-number gutter, syntax highlighting, Liquid Glass completion popup,
-//! and Material 3 Expressive pill action strip.
+//! SQL editor line-number gutter, syntax highlighting, Apple Liquid Glass completion
+//! popover, and capsule action strip.
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -12,12 +12,13 @@ use pgnative_schema::completion::{
 use pgnative_schema::model::types::RelationId;
 use rune::{
     col, row, spacer, text, Align, BackdropBlur, Color, Cursor, El, Span, TextEdit, TextStyle,
+    Transition,
 };
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 
 use crate::ui::icons;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Theme, SPRING_PILL, SPRING_PRESS_DOWN, SPRING_PRESS_UP, SPRING_SHEET_EXIT};
 use crate::PgnativeApp;
 
 #[derive(Clone, Debug)]
@@ -188,13 +189,13 @@ pub fn char_to_byte(text: &str, char_idx: usize) -> usize {
         .map_or(text.len(), |(b, _)| b)
 }
 
-/// Render the line-numbered syntax-highlighted SQL editor, Liquid Glass
-/// completion popup, and Material 3 Expressive pill action strip.
+/// Render the line-numbered syntax-highlighted SQL editor, Apple Liquid Glass
+/// completion popover, and capsule action strip.
 #[must_use]
 pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let t = Theme::for_kit(k);
 
-    let mut editor_col = col().key("editor-section").w_full().fill(t.input);
+    let mut editor_col = col().key("editor-section").w_full().fill(t.content_bg);
 
     let Some(active_id) = s.active_tab.as_deref() else {
         return editor_col.child(
@@ -224,7 +225,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         .py(12.0)
         .pr(12.0)
         .pl(6.0)
-        .fill(t.input)
+        .fill(t.content_bg)
         .a11y_hidden();
 
     for line_no in 1..=gutter_lines {
@@ -263,7 +264,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let editor_surface = row()
         .key("editor-surface")
         .w_full()
-        .fill(t.input)
+        .fill(t.content_bg)
         .child(gutter)
         .child(
             col()
@@ -276,7 +277,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
 
     editor_col = editor_col.child(editor_surface);
 
-    // Liquid Glass schema-aware completion popup
+    // Floating Apple Liquid Glass schema-aware completion popover
     if let Some(popup) = build_completion_popup(s, &t, tab) {
         editor_col = editor_col.child(
             col()
@@ -284,12 +285,12 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
                 .pl(48.0)
                 .pr(16.0)
                 .pb(10.0)
-                .fill(t.input)
+                .fill(t.content_bg)
                 .child(popup),
         );
     }
 
-    // Material 3 Expressive Pill Action Strip (48pt, px(16.0))
+    // Apple Capsule Action Strip (48pt, px(16.0))
     let is_running = s.active_query.is_some();
     let is_connected = s.active_connection.is_some();
 
@@ -304,7 +305,9 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         .h(34.0)
         .px(18.0)
         .radius(999.0)
-        .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT);
+        .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
+        .press_scale(0.97)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
 
     if is_connected {
         run_btn = run_btn.shadow(4.0, 14.0, t.accent_shadow);
@@ -320,6 +323,8 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
             .build(k)
             .h(34.0)
             .radius(999.0)
+            .press_scale(0.97)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
     } else {
         Button::new("Cancel")
             .control_size(ControlSize::Regular)
@@ -349,7 +354,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         .px(16.0)
         .gap(8.0)
         .center_y()
-        .fill(t.input)
+        .fill(t.content_bg)
         .border_sides([1.0, 0.0, 1.0, 0.0], t.border)
         .child(run_btn)
         .child(cancel_btn)
@@ -357,7 +362,11 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         .child(
             text(meta_text)
                 .font(TextStyle::new(11.5, 400.0).mono().lh(16.0))
-                .color(if is_running { t.accent } else { t.text_faint }),
+                .color(if is_running {
+                    t.accent_text
+                } else {
+                    t.text_faint
+                }),
         );
 
     editor_col.child(action_bar)
@@ -389,14 +398,16 @@ fn build_completion_popup(s: &PgnativeApp, t: &Theme, tab: &EditorTab) -> Option
         .radius(14.0)
         .continuous_corners()
         .clip_rounded(14.0)
-        .backdrop_blur(BackdropBlur::new(22.0))
-        .fill(t.glass_popover_bg)
-        .gradient(t.glass_sheen_top, Color::TRANSPARENT)
-        .border(1.0, t.glass_modal_border)
-        .shadow(8.0, 28.0, t.modal_shadow)
+        .backdrop_blur(BackdropBlur::new(24.0))
+        .fill(t.glass_regular_bg)
+        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
+        .border(1.0, t.glass_rim)
+        .shadow(10.0, 32.0, t.modal_shadow)
         .box_shadow(t.inset_top_highlight())
         .padding(6.0)
         .gap(2.0)
+        .transition(Transition::opacity().combined(Transition::scale(0.96)))
+        .transition_motion(SPRING_PILL, SPRING_SHEET_EXIT)
         .role("listbox")
         .label("SQL completions");
 
@@ -414,7 +425,7 @@ fn build_completion_popup(s: &PgnativeApp, t: &Theme, tab: &EditorTab) -> Option
             .w_full()
             .h(30.0)
             .px(10.0)
-            .radius(8.0)
+            .radius(t.radius_sm)
             .continuous_corners()
             .center_y()
             .fill(if idx == 0 {
@@ -423,6 +434,8 @@ fn build_completion_popup(s: &PgnativeApp, t: &Theme, tab: &EditorTab) -> Option
                 Color::TRANSPARENT
             })
             .hover_fill(t.hover_surface)
+            .press_scale(0.98)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
             .cursor(Cursor::Pointer)
             .role("option")
             .a11y_selected(idx == 0)

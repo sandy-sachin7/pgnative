@@ -21,11 +21,16 @@ use pgnative_schema::completion::CompletionEngine;
 use pgnative_schema::model::SchemaModel;
 use rune::{
     col, el, icon, row, spacer, text, App, AppSpec, BackdropBlur, Color, ColorScheme, Cursor, Cx,
-    El, Key, KeyEvent, TextEdit, TextStyle, Tx, Waker,
+    El, Key, KeyEvent, TextEdit, TextStyle, Transition, Tx, Waker,
 };
 use rune_kit::{root, Button, ControlSize};
 use secrecy::SecretString;
 use uuid::Uuid;
+
+use crate::ui::theme::{
+    SPRING_LAYOUT, SPRING_PILL, SPRING_PRESS_DOWN, SPRING_PRESS_UP, SPRING_SHEET_ENTER,
+    SPRING_SHEET_EXIT,
+};
 
 // ---------------------------------------------------------------------------
 // Commands / Events
@@ -167,6 +172,11 @@ pub enum AppEvent {
     HistoryResults {
         /// Matching SQL strings ordered by recency/rank.
         results: Vec<String>,
+    },
+    /// Saved connections loaded from SQLite off the UI thread.
+    ConnectionsLoaded {
+        /// Non-secret saved connections ordered by name.
+        connections: Vec<pgnative_storage::connections::SavedConnection>,
     },
 }
 
@@ -564,8 +574,12 @@ pub struct PgnativeApp {
     pub connection_form: crate::ui::connections::ConnectionForm,
     /// Interactive Rune text edit buffers for the connection form.
     pub connection_edits: crate::ui::connections::ConnectionFormEdits,
+    /// Non-secret saved connections loaded from SQLite.
+    pub saved_connections: Vec<pgnative_storage::connections::SavedConnection>,
     /// Whether the floating Liquid Glass connections modal sheet is open.
     pub connections_open: bool,
+    /// Whether the connections sheet is in "New Connection" creation mode.
+    pub connections_creating: bool,
     /// Whether the connections modal is showing manual fields (`true`) vs Connection URL (`false`).
     pub connect_mode_manual: bool,
     /// Whether the left schema explorer sidebar is visible.
@@ -649,7 +663,9 @@ impl PgnativeApp {
             history_results: Vec::new(),
             connection_form,
             connection_edits,
+            saved_connections: Vec::new(),
             connections_open: false,
+            connections_creating: true,
             connect_mode_manual: false,
             explorer_open: true,
             history_open: false,
@@ -705,13 +721,19 @@ impl PgnativeApp {
             let _ = rt_handle.await;
         }));
 
-        // Load persisted UI state off the UI thread.
+        // Load persisted UI state and saved connections off the UI thread.
+        let load_saved_from_db = self.saved_connections.is_empty();
         handle.spawn_blocking(move || {
             if let Ok(conn) = open_app_db(&app_db_path()) {
                 if let Ok(Some(v)) = pgnative_storage::preferences::get(&conn, "ui_state") {
                     if let Ok(restored) = serde_json::from_value::<crate::ui::layout::UiState>(v) {
                         let _ = raw_ev_tx
                             .try_send(AppEvent::PreferencesRestored { ui_state: restored });
+                    }
+                }
+                if load_saved_from_db {
+                    if let Ok(connections) = pgnative_storage::connections::list(&conn) {
+                        let _ = raw_ev_tx.try_send(AppEvent::ConnectionsLoaded { connections });
                     }
                 }
             }
@@ -788,6 +810,7 @@ impl PgnativeApp {
                         }
                     }
                     results_dirty = true;
+                    explorer_dirty = true;
                     tracing::info!(state = %state, "connection state");
                 }
                 AppEvent::Error { op, message } => {
@@ -827,6 +850,18 @@ impl PgnativeApp {
                     self.history_results = results;
                     history_dirty = true;
                     history_results_dirty = true;
+                }
+                AppEvent::ConnectionsLoaded { connections } => {
+                    if !connections.is_empty() || self.saved_connections.is_empty() {
+                        self.saved_connections = connections;
+                    }
+                    if self.saved_connections.is_empty() && self.active_connection.is_none() {
+                        self.connections_creating = true;
+                    } else if !self.saved_connections.is_empty() {
+                        self.connections_creating = false;
+                    }
+                    explorer_dirty = true;
+                    results_dirty = true;
                 }
                 AppEvent::QueryProgress { query_id, .. } => {
                     self.active_query = Some(query_id);
@@ -876,7 +911,23 @@ impl PgnativeApp {
             .to_form(&self.connection_form.ssl_mode);
     }
 
-    /// Validate form fields, persist non-secret config off-thread, and dispatch `ConnectDirect`.
+    /// Open the Connections sheet, defaulting to creation mode when no saved connections exist.
+    pub fn open_connections_modal(&mut self) {
+        self.connections_open = true;
+        self.connections_creating = self.saved_connections.is_empty();
+        self.connect_error = None;
+        self.connection_edits.ssl_open = false;
+    }
+
+    /// Open the Connections sheet directly in "New Connection" creation mode.
+    pub fn open_new_connection_modal(&mut self) {
+        self.connections_open = true;
+        self.connections_creating = true;
+        self.connect_error = None;
+        self.connection_edits.ssl_open = false;
+    }
+
+    /// Validate form fields, upsert saved connection, persist off-thread, and dispatch `ConnectDirect`.
     pub fn connect_from_form(&mut self) {
         self.sync_connection_form_from_edits();
         let display_name = if self.connection_form.name.trim().is_empty() {
@@ -892,6 +943,35 @@ impl PgnativeApp {
             Ok((cfg, password)) => {
                 self.connect_error = None;
                 self.active_connection_name = Some(display_name);
+
+                let saved = pgnative_storage::connections::SavedConnection {
+                    id: cfg.id.0.to_string(),
+                    name: cfg.name.clone(),
+                    host: cfg.host.clone(),
+                    port: cfg.port,
+                    dbname: cfg.dbname.clone(),
+                    username: cfg.username.clone(),
+                    ssl_mode: cfg.ssl_mode.to_string(),
+                };
+                if let Some(existing) = self.saved_connections.iter_mut().find(|c| c.id == saved.id)
+                {
+                    *existing = saved;
+                } else {
+                    self.saved_connections.push(saved);
+                    self.saved_connections.sort_by(|a, b| {
+                        a.name
+                            .to_ascii_lowercase()
+                            .cmp(&b.name.to_ascii_lowercase())
+                            .then_with(|| a.id.cmp(&b.id))
+                    });
+                }
+
+                self.connections_open = false;
+                self.connections_creating = false;
+                self.connection_edits.ssl_open = false;
+                self.bump_explorer();
+                self.bump_results();
+
                 let cfg_for_persist = cfg.clone();
                 let pw_for_persist = password.clone();
                 let persist = move || persist_connection(&cfg_for_persist, pw_for_persist.as_ref());
@@ -908,6 +988,57 @@ impl PgnativeApp {
             Err(e) => {
                 self.connect_error = Some(e);
             }
+        }
+    }
+
+    /// Connect to a saved connection, resolving any stored password from the OS keychain.
+    pub fn connect_saved(&mut self, saved: &pgnative_storage::connections::SavedConnection) {
+        let uuid = Uuid::parse_str(&saved.id).unwrap_or_else(|_| Uuid::new_v4());
+        let conn_id = ConnectionId(uuid);
+        let password = resolve_password(conn_id);
+        let config = ConnectionConfig {
+            id: conn_id,
+            name: saved.name.clone(),
+            host: saved.host.clone(),
+            port: saved.port,
+            dbname: saved.dbname.clone(),
+            username: saved.username.clone(),
+            ssl_mode: ssl_mode_from_str(&saved.ssl_mode),
+            ssl_root_cert: None,
+            ssh_tunnel: None,
+        };
+        self.connect_error = None;
+        self.active_connection_name = Some(saved.name.clone());
+        self.connections_open = false;
+        self.connections_creating = false;
+        self.connection_edits.ssl_open = false;
+        self.bump_explorer();
+        self.controller
+            .send_command(AppCommand::ConnectDirect { config, password });
+    }
+
+    /// Remove a saved connection from memory, SQLite, and the OS keychain off-thread.
+    pub fn delete_saved_connection(&mut self, id: &str) {
+        self.saved_connections.retain(|c| c.id != id);
+        if self.saved_connections.is_empty() {
+            self.connections_creating = true;
+        }
+        self.bump_explorer();
+        self.bump_results();
+
+        let id_owned = id.to_owned();
+        let cleanup = move || {
+            if let Ok(conn) = open_app_db(&app_db_path()) {
+                let _ = pgnative_storage::connections::delete(&conn, &id_owned);
+            }
+            if let Ok(uuid) = Uuid::parse_str(&id_owned) {
+                let _ = delete_password(ConnectionId(uuid));
+            }
+        };
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn_blocking(cleanup);
+        } else {
+            std::thread::spawn(cleanup);
         }
     }
 
@@ -1138,23 +1269,32 @@ impl PgnativeApp {
         let is_connected = self.active_connection.is_some();
         let show_close = self.tab_order.len() > 1;
 
-        let mut header = row()
-            .key("workspace-header")
+        let mut capsule = row()
+            .key("workspace-header-capsule")
             .w_full()
-            .h(48.0)
-            .px(14.0)
-            .gap(10.0)
+            .h(44.0)
+            .px(8.0)
+            .gap(8.0)
             .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border);
+            .radius(999.0)
+            .clip_rounded(999.0)
+            .backdrop_blur(BackdropBlur::new(28.0))
+            .fill(t.glass_regular_bg)
+            .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
+            .border(1.0, t.glass_rim)
+            .shadow(6.0, 20.0, t.glass_outer_shadow)
+            .box_shadow(t.inset_top_highlight());
 
         if !self.explorer_open {
-            header = header.child(
+            capsule = capsule.child(
                 row()
                     .key("reopen-explorer-btn")
-                    .size(32.0, 32.0)
+                    .size(30.0, 30.0)
                     .radius(999.0)
                     .center()
                     .hover_fill(t.hover_surface)
+                    .press_scale(0.94)
+                    .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
                     .cursor(Cursor::Pointer)
                     .role("button")
                     .label("Open Explorer sidebar")
@@ -1163,14 +1303,14 @@ impl PgnativeApp {
                         app.explorer_open = true;
                     })
                     .child(
-                        icon(&crate::ui::icons::SIDEBAR_LEFT, 15.0)
+                        icon(&crate::ui::icons::SIDEBAR_LEFT, 14.5)
                             .color(t.text_secondary)
                             .a11y_hidden(),
                     ),
             );
         }
 
-        // Material 3 Expressive Pill Tab Switcher
+        // Apple Segmented Pill Tabs with matched sliding highlight
         let mut tab_capsule = row()
             .key("editor-tabs")
             .padding(3.0)
@@ -1185,17 +1325,18 @@ impl PgnativeApp {
 
             let mut tab_pill = row()
                 .key(format!("tab-btn-{tab_id}"))
-                .h(28.0)
+                .h(26.0)
                 .px(12.0)
                 .gap(6.0)
                 .center_y()
                 .radius(999.0)
-                .fill(if active {
-                    t.elevated
-                } else {
+                .hover_fill(if active {
                     Color::TRANSPARENT
+                } else {
+                    t.hover_surface
                 })
-                .hover_fill(if active { t.elevated } else { t.hover_surface })
+                .press_scale(0.97)
+                .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
                 .cursor(Cursor::Pointer)
                 .role("tab")
                 .a11y_selected(active)
@@ -1204,20 +1345,32 @@ impl PgnativeApp {
                 .on_press(move |app: &mut Self| {
                     app.active_tab = Some(id_for_click.clone());
                     app.ui_state.active_tab = Some(id_for_click.clone());
-                })
-                .child(
-                    text(tab_id.as_str())
-                        .font(TextStyle::new(12.0, if active { 600.0 } else { 500.0 }).lh(16.0))
-                        .color(if active {
-                            t.text_primary
-                        } else {
-                            t.text_secondary
-                        }),
-                );
+                });
 
             if active {
-                tab_pill = tab_pill.border(1.0, t.glass_border);
+                tab_pill = tab_pill.child(
+                    el().key("active-tab-pill-bg")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .radius(999.0)
+                        .fill(t.content_elevated)
+                        .border(1.0, t.glass_rim)
+                        .shadow(2.0, 8.0, t.glass_outer_shadow)
+                        .matched("active-tab-pill")
+                        .matched_in_place()
+                        .matched_motion(SPRING_PILL)
+                        .a11y_hidden(),
+                );
             }
+
+            tab_pill = tab_pill.child(
+                text(tab_id.as_str())
+                    .font(TextStyle::new(12.0, if active { 600.0 } else { 500.0 }).lh(16.0))
+                    .color(if active {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    }),
+            );
 
             if show_close {
                 let id_for_close = tab_id.clone();
@@ -1228,6 +1381,8 @@ impl PgnativeApp {
                         .radius(999.0)
                         .center()
                         .hover_fill(t.hover_surface)
+                        .press_scale(0.90)
+                        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
                         .cursor(Cursor::Pointer)
                         .role("button")
                         .label(format!("Close {tab_id}"))
@@ -1248,10 +1403,12 @@ impl PgnativeApp {
 
         let new_tab_btn = row()
             .key("tab-add-btn")
-            .size(28.0, 28.0)
+            .size(26.0, 26.0)
             .radius(999.0)
             .center()
             .hover_fill(t.hover_surface)
+            .press_scale(0.92)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
             .cursor(Cursor::Pointer)
             .role("button")
             .label("New SQL tab")
@@ -1265,7 +1422,7 @@ impl PgnativeApp {
 
         tab_capsule = tab_capsule.child(new_tab_btn);
 
-        // Floating Liquid Glass Connection Capsule
+        // Connection Status Pill inside the Floating Glass Capsule
         let conn_dot_color = if is_connected {
             t.success
         } else {
@@ -1286,7 +1443,7 @@ impl PgnativeApp {
 
         let status_pill = row()
             .key("conn-status-pill")
-            .h(32.0)
+            .h(30.0)
             .px(12.0)
             .gap(7.0)
             .center_y()
@@ -1294,22 +1451,27 @@ impl PgnativeApp {
             .fill(if self.connections_open {
                 t.active_toggle_bg
             } else {
-                t.glass_pill_bg
+                t.field_bg
             })
-            .gradient(t.glass_sheen_top, Color::TRANSPARENT)
-            .border(1.0, t.glass_border)
+            .border(1.0, t.border)
             .hover_fill(if self.connections_open {
                 t.active_toggle_bg
             } else {
                 t.hover_surface
             })
+            .press_scale(0.97)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
             .cursor(Cursor::Pointer)
             .role("button")
             .a11y_selected(self.connections_open)
             .label(format!("Connection: {conn_name}"))
             .hit()
             .on_press(|app: &mut Self| {
-                app.connections_open = !app.connections_open;
+                if app.connections_open {
+                    app.connections_open = false;
+                } else {
+                    app.open_connections_modal();
+                }
             })
             .child(
                 el().size(7.0, 7.0)
@@ -1328,10 +1490,13 @@ impl PgnativeApp {
             )
             .child(icon(chevron_icon, 12.0).color(t.text_faint).a11y_hidden());
 
-        header = header.child(tab_capsule).child(spacer()).child(status_pill);
+        capsule = capsule
+            .child(tab_capsule)
+            .child(spacer())
+            .child(status_pill);
 
         if let Some((badge_label, badge_color)) = self.tx_badge(t) {
-            header = header.child(
+            capsule = capsule.child(
                 row()
                     .key("tx-badge")
                     .h(26.0)
@@ -1340,7 +1505,7 @@ impl PgnativeApp {
                     .center_y()
                     .radius(999.0)
                     .fill(t.field_bg)
-                    .border(1.0, t.glass_border)
+                    .border(1.0, t.border)
                     .child(
                         el().size(6.0, 6.0)
                             .radius(3.0)
@@ -1355,10 +1520,10 @@ impl PgnativeApp {
             );
         }
 
-        // Quiet circular icon-only buttons: Refresh (F5) & History toggle
+        // Circular icon-only buttons: Refresh (F5) & History toggle
         let mut refresh_btn = row()
             .key("header-refresh-btn")
-            .size(32.0, 32.0)
+            .size(30.0, 30.0)
             .radius(999.0)
             .center()
             .role("button")
@@ -1375,6 +1540,8 @@ impl PgnativeApp {
         if is_connected {
             refresh_btn = refresh_btn
                 .hover_fill(t.hover_surface)
+                .press_scale(0.94)
+                .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
                 .cursor(Cursor::Pointer)
                 .hit()
                 .on_press(|app: &mut Self| {
@@ -1387,7 +1554,7 @@ impl PgnativeApp {
 
         let history_btn = row()
             .key("header-history-btn")
-            .size(32.0, 32.0)
+            .size(30.0, 30.0)
             .radius(999.0)
             .center()
             .fill(if self.history_open {
@@ -1400,6 +1567,8 @@ impl PgnativeApp {
             } else {
                 t.hover_surface
             })
+            .press_scale(0.94)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
             .cursor(Cursor::Pointer)
             .role("button")
             .a11y_selected(self.history_open)
@@ -1409,7 +1578,7 @@ impl PgnativeApp {
                 app.history_open = !app.history_open;
             })
             .child(
-                icon(&crate::ui::icons::SIDEBAR_RIGHT, 15.0)
+                icon(&crate::ui::icons::SIDEBAR_RIGHT, 14.5)
                     .color(if self.history_open {
                         t.text_primary
                     } else {
@@ -1418,7 +1587,15 @@ impl PgnativeApp {
                     .a11y_hidden(),
             );
 
-        header.child(refresh_btn).child(history_btn)
+        capsule = capsule.child(refresh_btn).child(history_btn);
+
+        col()
+            .key("workspace-header")
+            .w_full()
+            .padding(10.0)
+            .pb(4.0)
+            .fill(t.content_bg)
+            .child(capsule)
     }
 
     fn push_tx_disconnect_modal(
@@ -1443,7 +1620,9 @@ impl PgnativeApp {
                     })
                     .build(k)
                     .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
-                    .shadow(4.0, 14.0, t.accent_shadow),
+                    .shadow(4.0, 14.0, t.accent_shadow)
+                    .press_scale(0.97)
+                    .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
             )
             .child(
                 Button::new("Rollback + disconnect")
@@ -1453,7 +1632,9 @@ impl PgnativeApp {
                         app.controller
                             .send_command(AppCommand::ResolveTransaction { id, commit: false });
                     })
-                    .build(k),
+                    .build(k)
+                    .press_scale(0.97)
+                    .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
             )
             .child(spacer())
             .child(
@@ -1463,29 +1644,37 @@ impl PgnativeApp {
                     .on_press(|app: &mut Self| {
                         app.pending_disconnect = None;
                     })
-                    .build(k),
+                    .build(k)
+                    .press_scale(0.97)
+                    .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
             );
 
         let modal_card = col()
             .key("tx-disconnect-dialog")
             .w(500.0)
-            .radius(22.0)
+            .radius(t.radius_sheet)
             .continuous_corners()
-            .clip_rounded(22.0)
-            .backdrop_blur(BackdropBlur::new(28.0))
-            .fill(t.glass_modal_bg)
-            .gradient(t.glass_sheen_top, Color::TRANSPARENT)
-            .border(1.0, t.glass_modal_border)
-            .shadow(18.0, 48.0, t.modal_shadow)
+            .clip_rounded(t.radius_sheet)
+            .backdrop_blur(BackdropBlur::new(32.0))
+            .fill(t.glass_regular_bg)
+            .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
+            .border(1.0, t.glass_rim)
+            .shadow(20.0, 56.0, t.modal_shadow)
             .box_shadow(t.inset_top_highlight())
             .padding(22.0)
             .gap(14.0)
             .role("alertdialog")
             .label("Transaction active")
+            .transition(
+                Transition::opacity()
+                    .combined(Transition::scale(0.95))
+                    .combined(Transition::offset(0.0, 12.0)),
+            )
+            .transition_motion(SPRING_SHEET_ENTER, SPRING_SHEET_EXIT)
             .hit()
             .child(
                 text("Transaction active")
-                    .font(TextStyle::new(16.0, 600.0).lh(22.0))
+                    .font(TextStyle::new(17.0, 600.0).lh(22.0))
                     .color(t.text_primary),
             )
             .child(
@@ -1505,6 +1694,8 @@ impl PgnativeApp {
                 el().key("tx-disconnect-scrim")
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(t.scrim)
+                    .transition(Transition::opacity())
+                    .transition_motion(SPRING_SHEET_ENTER, SPRING_SHEET_EXIT)
                     .hit()
                     .on_press(|app: &mut Self| {
                         app.pending_disconnect = None;
@@ -1536,16 +1727,21 @@ impl PgnativeApp {
         let is_connected = s.active_connection.is_some();
         let mut layer: Vec<El> = Vec::new();
 
-        // Compute inner width available to the floating workspace card for virtualized results.
+        // Compute inner width available to the opaque content workspace card for virtualized results.
         let (win_w, _) = cx.window_size();
-        let sidebars_w = 16.0
-            + (if s.explorer_open { 256.0 } else { 0.0 })
-            + (if s.history_open { 280.0 } else { 0.0 });
+        let sidebars_w = 20.0
+            + (if s.explorer_open { 262.0 } else { 0.0 })
+            + (if s.history_open { 286.0 } else { 0.0 });
         let center_min_w = (win_w - sidebars_w).max(0.0);
 
         let results_view = rune::memo(
             "results-section",
-            (s.results_gen, is_dark, center_min_w.to_bits()),
+            (
+                s.results_gen,
+                is_dark,
+                center_min_w.to_bits(),
+                s.saved_connections.len(),
+            ),
             || crate::ui::results::view_results(s, k, center_min_w),
         );
 
@@ -1556,60 +1752,68 @@ impl PgnativeApp {
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
-            .radius(16.0)
+            .radius(t.radius_card)
             .continuous_corners()
-            .clip_rounded(16.0)
-            .fill(t.panel)
-            .border(1.0, t.glass_border)
-            .shadow(4.0, 20.0, t.card_shadow)
-            .box_shadow(t.inset_top_highlight())
+            .clip_rounded(t.radius_card)
+            .fill(t.content_bg)
+            .border(1.0, t.border)
+            .shadow(6.0, 24.0, t.card_shadow)
             .child(s.build_workspace_header(&t))
             .child(crate::ui::editor::view_editor(s, k, &mut layer))
             .child(results_view);
 
-        let mut shell = row()
+        let explorer_view = rune::memo(
+            "explorer-panel",
+            (
+                s.explorer_gen,
+                is_dark,
+                is_connected,
+                s.saved_connections.len(),
+                s.explorer_filter.focused,
+                s.explorer_filter.anchor,
+                s.explorer_filter.focus,
+                s.explorer_filter.text.len(),
+            ),
+            || crate::ui::explorer::view_explorer(s, k),
+        );
+
+        let explorer_slot = el()
+            .key("explorer-slot")
+            .h_full()
+            .animated_width(if s.explorer_open { 262.0 } else { 0.0 }, SPRING_LAYOUT)
+            .clip_x()
+            .child(col().w(262.0).h_full().pr(10.0).child(explorer_view));
+
+        let history_view = rune::memo(
+            "history-panel",
+            (
+                s.history_gen,
+                is_dark,
+                s.history_edit.focused,
+                s.history_edit.anchor,
+                s.history_edit.focus,
+                s.history_edit.text.len(),
+            ),
+            || crate::ui::history_panel::view_history(s, k),
+        );
+
+        let history_slot = el()
+            .key("history-slot")
+            .h_full()
+            .animated_width(if s.history_open { 286.0 } else { 0.0 }, SPRING_LAYOUT)
+            .clip_x()
+            .child(col().w(286.0).h_full().pl(10.0).child(history_view));
+
+        let shell = row()
             .key("app-shell")
             .w_full()
             .h_full()
-            .padding(8.0)
-            .gap(8.0)
-            .fill(t.app_bg)
-            .motion(rune::tok::motion::SNAPPY);
-
-        if s.explorer_open {
-            let explorer_view = rune::memo(
-                "explorer-panel",
-                (
-                    s.explorer_gen,
-                    is_dark,
-                    is_connected,
-                    s.explorer_filter.focused,
-                    s.explorer_filter.anchor,
-                    s.explorer_filter.focus,
-                    s.explorer_filter.text.len(),
-                ),
-                || crate::ui::explorer::view_explorer(s, k),
-            );
-            shell = shell.child(explorer_view);
-        }
-
-        shell = shell.child(workspace_card);
-
-        if s.history_open {
-            let history_view = rune::memo(
-                "history-panel",
-                (
-                    s.history_gen,
-                    is_dark,
-                    s.history_edit.focused,
-                    s.history_edit.anchor,
-                    s.history_edit.focus,
-                    s.history_edit.text.len(),
-                ),
-                || crate::ui::history_panel::view_history(s, k),
-            );
-            shell = shell.child(history_view);
-        }
+            .padding(10.0)
+            .fill(t.outer_bg)
+            .motion(rune::tok::motion::SNAPPY)
+            .child(explorer_slot)
+            .child(workspace_card)
+            .child(history_slot);
 
         if s.connections_open {
             crate::ui::connections::push_connections_modal(s, k, &mut layer);
@@ -1800,10 +2004,37 @@ fn sample_schema() -> Arc<SchemaModel> {
     Arc::new(b.build())
 }
 
+fn sample_saved_connections(
+    active_id: ConnectionId,
+) -> Vec<pgnative_storage::connections::SavedConnection> {
+    vec![
+        pgnative_storage::connections::SavedConnection {
+            id: active_id.0.to_string(),
+            name: "prod-analytics".into(),
+            host: "db.prod.internal".into(),
+            port: 5432,
+            dbname: "analytics".into(),
+            username: "analyst".into(),
+            ssl_mode: "require".into(),
+        },
+        pgnative_storage::connections::SavedConnection {
+            id: Uuid::new_v4().to_string(),
+            name: "local-dev".into(),
+            host: "localhost".into(),
+            port: 5432,
+            dbname: "postgres".into(),
+            username: "postgres".into(),
+            ssl_mode: "prefer".into(),
+        },
+    ]
+}
+
 fn populate_connected_state(s: &mut PgnativeApp) -> ConnectionId {
     let conn_id = ConnectionId(Uuid::new_v4());
     s.active_connection = Some(conn_id);
-    s.active_connection_name = Some("prod-analytics (localhost / analytics)".into());
+    s.active_connection_name = Some("prod-analytics".into());
+    s.saved_connections = sample_saved_connections(conn_id);
+    s.connections_creating = false;
     s.schema = Some(sample_schema());
     s.expanded_relations.insert("public.users".into());
     s.history_results = vec![
@@ -1902,7 +2133,11 @@ fn populate_connected_state(s: &mut PgnativeApp) -> ConnectionId {
     conn_id
 }
 
-fn scene_empty(_s: &mut PgnativeApp) {}
+fn scene_empty(s: &mut PgnativeApp) {
+    s.saved_connections.clear();
+    s.connections_creating = true;
+    s.history_open = false;
+}
 
 fn scene_connected(s: &mut PgnativeApp) {
     let _ = populate_connected_state(s);
@@ -1925,6 +2160,7 @@ fn scene_completions(s: &mut PgnativeApp) {
 
 fn scene_connections(s: &mut PgnativeApp) {
     s.connections_open = true;
+    s.connections_creating = true;
     s.connect_mode_manual = true;
     s.connection_form.name = "Staging Analytics".into();
     s.connection_form.host = "db.staging.internal".into();
@@ -1933,6 +2169,12 @@ fn scene_connections(s: &mut PgnativeApp) {
     s.connection_form.username = "readonly".into();
     s.connection_form.ssl_mode = "require".into();
     s.connection_edits.sync_from_form(&s.connection_form);
+}
+
+fn scene_connections_saved(s: &mut PgnativeApp) {
+    let _ = populate_connected_state(s);
+    s.connections_open = true;
+    s.connections_creating = false;
 }
 
 fn scene_tx_dialog(s: &mut PgnativeApp) {
@@ -2042,6 +2284,7 @@ static SCENES: &[SceneEntry] = &[
     ("connected", scene_connected),
     ("completions", scene_completions),
     ("connections", scene_connections),
+    ("connections-saved", scene_connections_saved),
     ("tx-dialog", scene_tx_dialog),
     ("error", scene_error),
     ("stress-50k", scene_stress_50k),
@@ -2053,6 +2296,10 @@ pub fn app_spec() -> AppSpec<PgnativeApp> {
     AppSpec {
         min_size: Some((900.0, 600.0)),
         scenes: SCENES,
+        families: (
+            "SF Pro Text, -apple-system, Inter, sans-serif",
+            "SF Mono, ui-monospace, monospace",
+        ),
         setup: Some(setup_app),
         poll: Some(poll_app),
         ..AppSpec::new(

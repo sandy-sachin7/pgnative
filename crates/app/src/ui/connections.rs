@@ -1,15 +1,20 @@
-//! Floating Apple Liquid Glass Connections modal sheet:
-//! Material 3 segmented URL / Manual mode switcher, tonal continuous-corner
-//! inputs, and pill action bar.
+//! Floating Apple macOS Tahoe Liquid Glass Connections modal sheet:
+//! - Saved Connections picker (when saved connections exist)
+//! - New Connection creation form with matched sliding segmented switcher (`Connection URL` | `Manual`)
+//! - Interruptible spring sheet presence transitions & tactile pointer-down `press_scale`.
 
 use rune::{
     col, el, icon, row, spacer, text, BackdropBlur, Color, Cursor, El, TextEdit, TextStyle,
+    Transition,
 };
 use rune_kit::{
     Button, Callout, CalloutVariant, ControlSize, Kit, Select, SelectAppearance, TextInput,
 };
 
 use crate::ui::icons;
+use crate::ui::theme::{
+    Theme, SPRING_PILL, SPRING_PRESS_DOWN, SPRING_PRESS_UP, SPRING_SHEET_ENTER, SPRING_SHEET_EXIT,
+};
 use crate::PgnativeApp;
 
 const SSL_MODES: [&str; 5] = ["disable", "prefer", "require", "verify-ca", "verify-full"];
@@ -140,21 +145,17 @@ fn labeled_field(key: &str, label: &str, color: Color, input: El) -> El {
         .min_w(0.0)
         .gap(5.0)
         .child(field_label(label, color))
-        .child(input.radius(12.0).continuous_corners())
+        .child(input.radius(10.0).continuous_corners())
 }
 
 /// Push the floating Apple Liquid Glass Connections modal sheet into `layer`.
 pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
-    let t = crate::ui::theme::Theme::for_kit(k);
-    let label_color = t.text_secondary;
+    let t = Theme::for_kit(k);
+    let show_create_form = s.saved_connections.is_empty() || s.connections_creating;
 
-    // Slightly recessed tonal field background inside the translucent glass sheet.
+    // Slightly recessed Apple fill inside the translucent Liquid Glass sheet.
     let mut sheet_kit = k.clone();
-    if t.is_dark {
-        sheet_kit.c.bg_base = Color::srgba_u8(255, 255, 255, 16);
-    } else {
-        sheet_kit.c.bg_base = Color::srgba_u8(15, 23, 42, 13);
-    }
+    sheet_kit.c.bg_base = t.field_bg;
     let k = &sheet_kit;
 
     let close_btn = row()
@@ -162,8 +163,10 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
         .size(28.0, 28.0)
         .radius(999.0)
         .center()
-        .fill(t.glass_pill_bg)
+        .fill(t.field_bg)
         .hover_fill(t.hover_surface)
+        .press_scale(0.92)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
         .cursor(Cursor::Pointer)
         .role("button")
         .label("Close connections dialog")
@@ -178,21 +181,322 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
                 .a11y_hidden(),
         );
 
-    let header = row()
-        .key("conn-header")
-        .w_full()
-        .center_y()
-        .gap(10.0)
+    let title_text = if show_create_form {
+        "New Connection"
+    } else {
+        "Connections"
+    };
+
+    let mut header = row().key("conn-header").w_full().center_y().gap(10.0);
+
+    if show_create_form && !s.saved_connections.is_empty() {
+        let back_btn = row()
+            .key("conn-back-saved")
+            .h(26.0)
+            .px(10.0)
+            .center_y()
+            .radius(999.0)
+            .fill(t.field_bg)
+            .hover_fill(t.hover_surface)
+            .press_scale(0.96)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label("Back to saved connections")
+            .hit()
+            .on_press(|app: &mut PgnativeApp| {
+                app.connections_creating = false;
+                app.connection_edits.ssl_open = false;
+            })
+            .child(
+                text("Saved")
+                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                    .color(t.accent_text),
+            );
+        header = header.child(back_btn);
+    }
+
+    header = header
         .child(
-            text("Connect to PostgreSQL")
-                .font(TextStyle::new(16.0, 600.0).lh(22.0))
+            text(title_text)
+                .font(TextStyle::new(17.0, 600.0).lh(22.0))
                 .color(t.text_primary),
         )
         .child(spacer())
         .child(close_btn);
 
-    // Material 3 Expressive Segmented Pill Switcher
+    let mut select_layer: Vec<El> = Vec::new();
+
+    let mut modal_card = col()
+        .key("connections-modal-card")
+        .w(520.0)
+        .radius(t.radius_sheet)
+        .continuous_corners()
+        .clip_rounded(t.radius_sheet)
+        .backdrop_blur(BackdropBlur::new(32.0))
+        .fill(t.glass_regular_bg)
+        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
+        .border(1.0, t.glass_rim)
+        .shadow(20.0, 56.0, t.modal_shadow)
+        .box_shadow(t.inset_top_highlight())
+        .padding(22.0)
+        .gap(16.0)
+        .role("dialog")
+        .label(title_text)
+        .transition(
+            Transition::opacity()
+                .combined(Transition::scale(0.95))
+                .combined(Transition::offset(0.0, 12.0)),
+        )
+        .transition_motion(SPRING_SHEET_ENTER, SPRING_SHEET_EXIT)
+        .hit()
+        .child(header);
+
+    if show_create_form {
+        let (mode_switcher, form_fields, action_row) =
+            build_create_form(s, k, &t, &mut select_layer);
+        modal_card = modal_card.child(mode_switcher).child(form_fields);
+        if let Some(err) = &s.connect_error {
+            modal_card = modal_card.child(
+                Callout::new()
+                    .variant(CalloutVariant::Danger)
+                    .role("alert")
+                    .title("Connection failed")
+                    .description(err.clone())
+                    .build(k),
+            );
+        }
+        modal_card = modal_card.child(action_row);
+    } else {
+        let (saved_list, action_row) = build_saved_picker(s, k, &t);
+        modal_card = modal_card.child(saved_list);
+        if let Some(err) = &s.connect_error {
+            modal_card = modal_card.child(
+                Callout::new()
+                    .variant(CalloutVariant::Danger)
+                    .role("alert")
+                    .title("Connection failed")
+                    .description(err.clone())
+                    .build(k),
+            );
+        }
+        modal_card = modal_card.child(action_row);
+    }
+
+    let overlay = el()
+        .key("connections-modal-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(
+            el().key("connections-scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(t.scrim)
+                .transition(Transition::opacity())
+                .transition_motion(SPRING_SHEET_ENTER, SPRING_SHEET_EXIT)
+                .hit()
+                .on_press(|app: &mut PgnativeApp| {
+                    app.connections_open = false;
+                    app.connection_edits.ssl_open = false;
+                }),
+        )
+        .child(
+            col()
+                .key("connections-modal-center")
+                .w_full()
+                .h_full()
+                .center()
+                .padding(24.0)
+                .child(modal_card),
+        );
+
+    layer.push(overlay);
+    layer.extend(select_layer);
+}
+
+fn build_saved_picker(s: &PgnativeApp, k: &Kit, t: &Theme) -> (El, El) {
+    let active_id_str = s.active_connection.map(|id| id.0.to_string());
+
+    let mut list_box = col()
+        .key("saved-connections-group")
+        .w_full()
+        .radius(14.0)
+        .continuous_corners()
+        .clip_rounded(14.0)
+        .fill(t.content_bg.alpha(if t.is_dark { 0.65 } else { 0.78 }))
+        .border(1.0, t.border)
+        .padding(6.0)
+        .gap(4.0);
+
+    for saved in &s.saved_connections {
+        let is_active = active_id_str.as_deref() == Some(saved.id.as_str())
+            || s.active_connection_name
+                .as_deref()
+                .is_some_and(|n| n == saved.name || n.starts_with(&saved.name));
+        let saved_for_connect = saved.clone();
+        let id_for_delete = saved.id.clone();
+
+        let subtitle = if saved.username.is_empty() {
+            format!("{}:{}/{}", saved.host, saved.port, saved.dbname)
+        } else {
+            format!(
+                "{}@{}:{}/{}",
+                saved.username, saved.host, saved.port, saved.dbname
+            )
+        };
+
+        let delete_btn = row()
+            .key(format!("saved-conn-del-{}", saved.id))
+            .size(26.0, 26.0)
+            .radius(999.0)
+            .center()
+            .hover_fill(t.hover_surface)
+            .press_scale(0.90)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label(format!("Remove saved connection {}", saved.name))
+            .hit()
+            .on_press(move |app: &mut PgnativeApp| {
+                app.delete_saved_connection(&id_for_delete);
+            })
+            .child(icon(&icons::CLOSE, 11.5).color(t.text_faint).a11y_hidden());
+
+        let mut row_el = row()
+            .key(format!("saved-conn-row-{}", saved.id))
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(t.radius_sm)
+            .continuous_corners()
+            .fill(if is_active {
+                t.accent_dim
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(if is_active {
+                t.accent_dim
+            } else {
+                t.hover_surface
+            })
+            .press_scale(0.98)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .a11y_selected(is_active)
+            .label(format!("Connect to {}", saved.name))
+            .hit()
+            .on_press(move |app: &mut PgnativeApp| {
+                app.connect_saved(&saved_for_connect);
+            })
+            .child(
+                el().size(8.0, 8.0)
+                    .radius(4.0)
+                    .fill(if is_active {
+                        t.success
+                    } else {
+                        t.text_faint.alpha(0.55)
+                    })
+                    .a11y_hidden(),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(saved.name.as_str())
+                            .font(TextStyle::new(13.0, 600.0).lh(18.0))
+                            .color(t.text_primary)
+                            .truncate(),
+                    )
+                    .child(
+                        text(subtitle)
+                            .font(TextStyle::new(11.5, 400.0).mono().lh(15.0))
+                            .color(t.text_secondary)
+                            .truncate(),
+                    ),
+            );
+
+        if is_active {
+            row_el = row_el.child(
+                row()
+                    .h(22.0)
+                    .px(8.0)
+                    .center_y()
+                    .radius(999.0)
+                    .fill(t.success.alpha(0.18))
+                    .child(
+                        text("Active")
+                            .font(TextStyle::new(11.0, 600.0).lh(14.0))
+                            .color(t.success),
+                    ),
+            );
+        }
+
+        row_el = row_el.child(delete_btn);
+        list_box = list_box.child(row_el);
+    }
+
+    let cancel_btn = Button::new("Close")
+        .control_size(ControlSize::Regular)
+        .skin(t.tonal_button_skin(k))
+        .on_press(|app: &mut PgnativeApp| {
+            app.connections_open = false;
+        })
+        .build(k)
+        .press_scale(0.97)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
+
+    let new_conn_btn = Button::new("New Connection")
+        .control_size(ControlSize::Regular)
+        .icon(&icons::PLUS)
+        .skin(t.primary_button_skin(k))
+        .on_press(|app: &mut PgnativeApp| {
+            app.connections_creating = true;
+            app.connect_error = None;
+        })
+        .build(k)
+        .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
+        .shadow(4.0, 14.0, t.accent_shadow)
+        .press_scale(0.97)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
+
+    let mut action_row = row()
+        .key("saved-conn-actions")
+        .w_full()
+        .pt(4.0)
+        .gap(8.0)
+        .center_y()
+        .child(cancel_btn);
+
+    if let Some(id) = s.active_connection {
+        action_row = action_row.child(
+            Button::new("Disconnect")
+                .control_size(ControlSize::Regular)
+                .skin(t.danger_button_skin(k))
+                .on_press(move |app: &mut PgnativeApp| app.request_disconnect(id))
+                .build(k)
+                .press_scale(0.97)
+                .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
+        );
+    }
+
+    action_row = action_row.child(spacer()).child(new_conn_btn);
+    (list_box, action_row)
+}
+
+fn build_create_form(
+    s: &PgnativeApp,
+    k: &Kit,
+    t: &Theme,
+    select_layer: &mut Vec<El>,
+) -> (El, El, El) {
+    let label_color = t.text_secondary;
     let is_manual = s.connect_mode_manual;
+
+    // Apple Segmented Pill Switcher with matchedGeometryEffect sliding pill
     let seg_btn = |key: &'static str, label: &'static str, active: bool, target_manual: bool| {
         let mut el_btn = row()
             .key(key)
@@ -201,12 +505,13 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
             .px(14.0)
             .center()
             .radius(999.0)
-            .fill(if active {
-                t.elevated
-            } else {
+            .hover_fill(if active {
                 Color::TRANSPARENT
+            } else {
+                t.hover_surface
             })
-            .hover_fill(if active { t.elevated } else { t.hover_surface })
+            .press_scale(0.97)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
             .cursor(Cursor::Pointer)
             .role("tab")
             .a11y_selected(active)
@@ -215,20 +520,32 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
             .on_press(move |app: &mut PgnativeApp| {
                 app.connect_mode_manual = target_manual;
                 app.connection_edits.ssl_open = false;
-            })
-            .child(
-                text(label)
-                    .font(TextStyle::new(12.5, if active { 600.0 } else { 500.0 }).lh(16.0))
-                    .color(if active {
-                        t.text_primary
-                    } else {
-                        t.text_secondary
-                    }),
-            );
+            });
+
         if active {
-            el_btn = el_btn.border(1.0, t.glass_border);
+            el_btn = el_btn.child(
+                el().key("conn-mode-pill-bg")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(999.0)
+                    .fill(t.content_elevated)
+                    .border(1.0, t.glass_rim)
+                    .shadow(2.0, 8.0, t.glass_outer_shadow)
+                    .matched("conn-mode-pill")
+                    .matched_in_place()
+                    .matched_motion(SPRING_PILL)
+                    .a11y_hidden(),
+            );
         }
-        el_btn
+
+        el_btn.child(
+            text(label)
+                .font(TextStyle::new(12.5, if active { 600.0 } else { 500.0 }).lh(16.0))
+                .color(if active {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                }),
+        )
     };
 
     let mode_switcher = row()
@@ -244,14 +561,7 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
             !is_manual,
             false,
         ))
-        .child(seg_btn(
-            "conn-mode-manual",
-            "Manual fields",
-            is_manual,
-            true,
-        ));
-
-    let mut select_layer: Vec<El> = Vec::new();
+        .child(seg_btn("conn-mode-manual", "Manual", is_manual, true));
 
     let password_input = TextInput::new(&s.connection_edits.password)
         .label("Password")
@@ -319,7 +629,7 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
                 mode.clone_into(&mut app.connection_form.ssl_mode);
                 app.connection_edits.ssl_open = false;
             })
-            .build(k, &mut select_layer);
+            .build(k, select_layer);
 
         col()
             .key("conn-manual-fields")
@@ -338,7 +648,7 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
                             .w(112.0)
                             .gap(5.0)
                             .child(field_label("Port", label_color))
-                            .child(port_input.radius(12.0).continuous_corners()),
+                            .child(port_input.radius(10.0).continuous_corners()),
                     ),
             )
             .child(
@@ -371,7 +681,7 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
                             .w(156.0)
                             .gap(5.0)
                             .child(field_label("SSL mode", label_color))
-                            .child(ssl_select.radius(12.0).continuous_corners()),
+                            .child(ssl_select.radius(10.0).continuous_corners()),
                     ),
             )
     } else {
@@ -408,15 +718,19 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
             app.connections_open = false;
             app.connection_edits.ssl_open = false;
         })
-        .build(k);
+        .build(k)
+        .press_scale(0.97)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
 
-    let connect_btn = Button::new("Connect")
+    let connect_btn = Button::new("Save & Connect")
         .control_size(ControlSize::Regular)
         .skin(t.primary_button_skin(k))
         .on_press(|app: &mut PgnativeApp| app.connect_from_form())
         .build(k)
         .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
-        .shadow(4.0, 14.0, t.accent_shadow);
+        .shadow(4.0, 14.0, t.accent_shadow)
+        .press_scale(0.97)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
 
     let mut action_row = row()
         .key("conn-actions")
@@ -432,69 +746,13 @@ pub fn push_connections_modal(s: &PgnativeApp, k: &Kit, layer: &mut Vec<El>) {
                 .control_size(ControlSize::Regular)
                 .skin(t.danger_button_skin(k))
                 .on_press(move |app: &mut PgnativeApp| app.request_disconnect(id))
-                .build(k),
+                .build(k)
+                .press_scale(0.97)
+                .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
         );
     }
 
     action_row = action_row.child(spacer()).child(connect_btn);
 
-    let mut modal_card = col()
-        .key("connections-modal-card")
-        .w(520.0)
-        .radius(22.0)
-        .continuous_corners()
-        .clip_rounded(22.0)
-        .backdrop_blur(BackdropBlur::new(28.0))
-        .fill(t.glass_modal_bg)
-        .gradient(t.glass_sheen_top, Color::TRANSPARENT)
-        .border(1.0, t.glass_modal_border)
-        .shadow(18.0, 48.0, t.modal_shadow)
-        .box_shadow(t.inset_top_highlight())
-        .padding(22.0)
-        .gap(16.0)
-        .role("dialog")
-        .label("Connect to PostgreSQL")
-        .hit()
-        .child(header)
-        .child(mode_switcher)
-        .child(form_fields);
-
-    if let Some(err) = &s.connect_error {
-        modal_card = modal_card.child(
-            Callout::new()
-                .variant(CalloutVariant::Danger)
-                .role("alert")
-                .title("Connection failed")
-                .description(err.clone())
-                .build(k),
-        );
-    }
-
-    modal_card = modal_card.child(action_row);
-
-    let overlay = el()
-        .key("connections-modal-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(
-            el().key("connections-scrim")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(t.scrim)
-                .hit()
-                .on_press(|app: &mut PgnativeApp| {
-                    app.connections_open = false;
-                    app.connection_edits.ssl_open = false;
-                }),
-        )
-        .child(
-            col()
-                .key("connections-modal-center")
-                .w_full()
-                .h_full()
-                .center()
-                .padding(24.0)
-                .child(modal_card),
-        );
-
-    layer.push(overlay);
-    layer.extend(select_layer);
+    (mode_switcher, form_fields, action_row)
 }

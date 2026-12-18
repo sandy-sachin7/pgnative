@@ -10,7 +10,7 @@ use rune::{col, el, row, spacer, text, Align, Color, Cursor, El, GrowthSpec, Tex
 use rune_kit::{Button, ButtonVariant, Callout, CalloutVariant, ControlSize, Kit, ScrollBar};
 
 use crate::ui::icons;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Theme, SPRING_PRESS_DOWN, SPRING_PRESS_UP};
 use crate::{AppCommand, ExportFormat, PgnativeApp};
 
 const GUTTER_WIDTH: f32 = 44.0;
@@ -94,6 +94,11 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
     }
 
     if s.active_connection.is_none() {
+        let cta_label = if s.saved_connections.is_empty() {
+            "New Connection"
+        } else {
+            "Connect"
+        };
         return col()
             .key("results-empty")
             .w_full()
@@ -108,8 +113,8 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
                     .center_y()
                     .gap(6.0)
                     .child(
-                        text("No active connection")
-                            .font(TextStyle::new(15.0, 500.0).lh(20.0))
+                        text("No Active Connection")
+                            .font(TextStyle::new(17.0, 600.0).lh(22.0))
                             .color(t.text_primary)
                             .align(Align::Center),
                     )
@@ -123,16 +128,18 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
                     ),
             )
             .child(
-                Button::new("Connect")
+                Button::new(cta_label)
                     .control_size(ControlSize::Large)
                     .skin(t.primary_button_skin(k))
                     .on_press(|app: &mut PgnativeApp| {
-                        app.connections_open = true;
+                        app.open_connections_modal();
                     })
                     .build(k)
                     .radius(999.0)
                     .gradient(Color::srgba_u8(255, 255, 255, 42), Color::TRANSPARENT)
-                    .shadow(4.0, 14.0, t.accent_shadow),
+                    .shadow(4.0, 14.0, t.accent_shadow)
+                    .press_scale(0.97)
+                    .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP),
             )
             .child(
                 text("Ctrl+Enter to run · F5 to refresh · Esc to cancel")
@@ -175,7 +182,12 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
     let first_row = store_guard.get(0);
     drop(store_guard);
 
-    let mut container = col().w_full().grow(1.0).shrink().min_h(0.0).fill(t.input);
+    let mut container = col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .fill(t.content_bg);
 
     if let Some(err) = &s.query_error {
         container = container.child(
@@ -303,7 +315,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
         .px(16.0)
         .gap(10.0)
         .center_y()
-        .fill(t.panel)
+        .fill(t.content_bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(
             text(status_label)
@@ -335,6 +347,8 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
                 }
             })
             .build(k)
+            .press_scale(0.97)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
     } else {
         Button::new("Export CSV")
             .control_size(ControlSize::Small)
@@ -368,7 +382,7 @@ fn build_result_row(
     } else if idx.is_multiple_of(2) {
         t.row_stripe
     } else {
-        t.input
+        t.content_bg
     };
 
     let row_data = app.store.read().get(idx);

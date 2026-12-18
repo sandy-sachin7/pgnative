@@ -1,19 +1,21 @@
-//! Schema tree explorer: filterable schemas, relations, columns, and functions.
+//! Floating Apple Liquid Glass left sidebar: saved connections + filterable schema tree.
 
 use pgnative_schema::model::relation::Relation;
 use pgnative_schema::model::types::{Nullability, RelationKind};
 use pgnative_schema::model::SchemaModel;
-use rune::{col, icon, row, spacer, text, Color, Cursor, El, ScrollSpec, TextStyle, Tx};
+use rune::{
+    col, el, icon, row, spacer, text, BackdropBlur, Color, Cursor, El, ScrollSpec, TextStyle, Tx,
+};
 use rune_kit::{Collapsible, ControlSize, Kit, TextInput};
 
 use crate::ui::icons;
+use crate::ui::theme::{Theme, SPRING_PRESS_DOWN, SPRING_PRESS_UP};
 use crate::PgnativeApp;
 
-/// Render the borderless left schema explorer sidebar sitting directly on the
-/// outer ambient canvas.
+/// Render the floating Apple Liquid Glass left sidebar (`18pt` continuous corners).
 #[must_use]
 pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
-    let t = crate::ui::theme::Theme::for_kit(k);
+    let t = Theme::for_kit(k);
     let filter = s.ui_state.search.as_str();
     let lower = filter.to_ascii_lowercase();
     let filter_active = !filter.is_empty();
@@ -24,6 +26,8 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
         .radius(999.0)
         .center()
         .hover_fill(t.hover_surface)
+        .press_scale(0.94)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
         .cursor(Cursor::Pointer)
         .role("button")
         .label("Collapse Explorer sidebar")
@@ -40,8 +44,8 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
     let header = row()
         .key("explorer-header")
         .w_full()
-        .h(42.0)
-        .px(10.0)
+        .h(44.0)
+        .px(14.0)
         .center_y()
         .child(
             text("pgNative")
@@ -72,14 +76,29 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
 
     let search_bar = col()
         .key("explorer-filter-wrap")
-        .px(8.0)
+        .px(10.0)
         .pb(10.0)
         .child(search_input);
+
+    let connections_section = build_connections_section(s, &t);
+
+    let schemas_header = row()
+        .key("explorer-schemas-header")
+        .w_full()
+        .px(10.0)
+        .pt(8.0)
+        .pb(4.0)
+        .center_y()
+        .child(
+            text("EXPLORER")
+                .font(TextStyle::new(11.0, 600.0).lh(14.0))
+                .color(t.text_faint),
+        );
 
     let body = match s.schema.as_deref() {
         None => {
             if s.active_connection.is_some() {
-                col().key("explorer-empty").px(10.0).py(12.0).child(
+                col().key("explorer-empty").px(10.0).py(8.0).child(
                     text("Loading schema...")
                         .font(TextStyle::new(12.0, 400.0).lh(18.0))
                         .color(t.text_faint)
@@ -89,23 +108,23 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
                 col()
                     .key("explorer-empty")
                     .px(10.0)
-                    .py(12.0)
+                    .py(8.0)
                     .gap(4.0)
                     .child(
                         text("Not connected")
-                            .font(TextStyle::new(12.5, 500.0).lh(18.0))
+                            .font(TextStyle::new(13.0, 500.0).lh(18.0))
                             .color(t.text_secondary),
                     )
                     .child(
-                        text("Select Connect to browse schemas and tables.")
-                            .font(TextStyle::new(12.0, 400.0).lh(18.0))
+                        text("Create or pick a connection to browse schemas.")
+                            .font(TextStyle::new(12.0, 400.0).lh(17.0))
                             .color(t.text_faint)
                             .wrap(),
                     )
             }
         }
         Some(model) if model.relations().is_empty() && model.schemas().is_empty() => {
-            col().key("explorer-no-rels").px(10.0).py(12.0).child(
+            col().key("explorer-no-rels").px(10.0).py(8.0).child(
                 text("No relations found in this database.")
                     .font(TextStyle::new(12.0, 400.0).lh(18.0))
                     .color(t.text_faint)
@@ -124,8 +143,10 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .radius(999.0)
-        .fill(t.glass_pill_bg)
+        .fill(t.field_bg)
         .hover_fill(t.hover_surface)
+        .press_scale(0.96)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
         .cursor(Cursor::Pointer)
         .role("button")
         .label(format!("Switch to {theme_label} theme"))
@@ -147,9 +168,10 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
     let footer = row()
         .key("explorer-footer")
         .w_full()
-        .h(40.0)
-        .px(8.0)
+        .h(44.0)
+        .px(12.0)
         .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(theme_pill)
         .child(spacer())
         .child(
@@ -159,10 +181,18 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
         );
 
     col()
-        .w(248.0)
+        .w(252.0)
         .h_full()
         .min_h(0.0)
-        .fill(Color::TRANSPARENT)
+        .radius(t.radius_card)
+        .continuous_corners()
+        .clip_rounded(t.radius_card)
+        .backdrop_blur(BackdropBlur::new(24.0))
+        .fill(t.glass_sidebar_bg)
+        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
+        .border(1.0, t.glass_rim)
+        .shadow(6.0, 24.0, t.card_shadow)
+        .box_shadow(t.inset_top_highlight())
         .child(header)
         .child(search_bar)
         .child(
@@ -173,11 +203,164 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
                 .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .px(4.0)
+                .px(6.0)
                 .pb(10.0)
+                .child(connections_section)
+                .child(
+                    col()
+                        .px(8.0)
+                        .py(6.0)
+                        .a11y_hidden()
+                        .child(el().w_full().h(1.0).fill(t.border)),
+                )
+                .child(schemas_header)
                 .child(body),
         )
         .child(footer)
+}
+
+fn build_connections_section(s: &PgnativeApp, t: &Theme) -> El {
+    let add_btn = row()
+        .key("sidebar-new-conn-icon")
+        .size(22.0, 22.0)
+        .radius(999.0)
+        .center()
+        .hover_fill(t.hover_surface)
+        .press_scale(0.92)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label("New Connection")
+        .hit()
+        .on_press(|app: &mut PgnativeApp| {
+            app.open_new_connection_modal();
+        })
+        .child(
+            icon(&icons::PLUS, 12.0)
+                .color(t.text_secondary)
+                .a11y_hidden(),
+        );
+
+    let mut section = col().key("sidebar-connections").w_full().gap(3.0).child(
+        row()
+            .key("sidebar-connections-header")
+            .w_full()
+            .px(10.0)
+            .pt(2.0)
+            .pb(2.0)
+            .center_y()
+            .child(
+                text("CONNECTIONS")
+                    .font(TextStyle::new(11.0, 600.0).lh(14.0))
+                    .color(t.text_faint),
+            )
+            .child(spacer())
+            .child(add_btn),
+    );
+
+    if s.saved_connections.is_empty() {
+        let new_row = row()
+            .key("sidebar-new-connection-row")
+            .w_full()
+            .h(32.0)
+            .px(10.0)
+            .gap(7.0)
+            .center_y()
+            .radius(t.radius_sm)
+            .continuous_corners()
+            .fill(t.field_bg)
+            .hover_fill(t.hover_surface)
+            .press_scale(0.97)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label("New Connection")
+            .hit()
+            .on_press(|app: &mut PgnativeApp| {
+                app.open_new_connection_modal();
+            })
+            .child(icon(&icons::PLUS, 12.5).color(t.accent_text).a11y_hidden())
+            .child(
+                text("New Connection")
+                    .font(TextStyle::new(12.5, 500.0).lh(16.0))
+                    .color(t.accent_text),
+            );
+        return section.child(col().px(4.0).child(new_row));
+    }
+
+    let active_id_str = s.active_connection.map(|id| id.0.to_string());
+    let mut list = col()
+        .key("sidebar-connections-list")
+        .w_full()
+        .px(4.0)
+        .gap(2.0);
+    for saved in &s.saved_connections {
+        let is_active = active_id_str.as_deref() == Some(saved.id.as_str())
+            || s.active_connection_name
+                .as_deref()
+                .is_some_and(|n| n == saved.name || n.starts_with(&saved.name));
+        let saved_clone = saved.clone();
+
+        let item = row()
+            .key(format!("sidebar-conn-{}", saved.id))
+            .w_full()
+            .h(30.0)
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(t.radius_sm)
+            .continuous_corners()
+            .fill(if is_active {
+                t.accent_dim
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(if is_active {
+                t.accent_dim
+            } else {
+                t.hover_surface
+            })
+            .press_scale(0.98)
+            .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .a11y_selected(is_active)
+            .label(format!("Connect to {}", saved.name))
+            .hit()
+            .on_press(move |app: &mut PgnativeApp| {
+                app.connect_saved(&saved_clone);
+            })
+            .child(
+                el().size(7.0, 7.0)
+                    .radius(3.5)
+                    .fill(if is_active {
+                        t.success
+                    } else {
+                        t.text_faint.alpha(0.5)
+                    })
+                    .a11y_hidden(),
+            )
+            .child(
+                text(saved.name.as_str())
+                    .font(TextStyle::new(12.5, if is_active { 600.0 } else { 500.0 }).lh(16.0))
+                    .color(if is_active {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    })
+                    .truncate(),
+            )
+            .child(spacer())
+            .child(
+                text(saved.dbname.as_str())
+                    .font(TextStyle::new(11.0, 400.0).mono().lh(14.0))
+                    .color(t.text_faint),
+            );
+        list = list.child(item);
+    }
+
+    section = section.child(list);
+    section
 }
 
 fn build_schema_tree(
@@ -187,7 +370,7 @@ fn build_schema_tree(
     lower: &str,
     filter_active: bool,
 ) -> El {
-    let t = crate::ui::theme::Theme::for_kit(k);
+    let t = Theme::for_kit(k);
     let mut tree = col().key("explorer-tree").w_full().gap(2.0);
     let schemas = model.schemas();
 
@@ -260,7 +443,7 @@ fn build_schema_tree(
             group = group.child(rel_list);
         }
 
-        tree = tree.child(group.build(k).radius(10.0).continuous_corners());
+        tree = tree.child(group.build(k).radius(t.radius_sm).continuous_corners());
     }
 
     if total_matches == 0 && filter_active {
@@ -298,7 +481,7 @@ fn build_schema_tree(
                     })
                     .child(fn_list)
                     .build(k)
-                    .radius(10.0)
+                    .radius(t.radius_sm)
                     .continuous_corners();
             tree = tree.child(fn_group);
         }
@@ -314,7 +497,7 @@ fn relation_node(
     schema_name: &str,
     rel: &Relation,
 ) -> El {
-    let t = crate::ui::theme::Theme::for_kit(k);
+    let t = Theme::for_kit(k);
     let rel_icon = match rel.kind {
         RelationKind::Table | RelationKind::ForeignTable => &icons::TABLE,
         RelationKind::View | RelationKind::MaterializedView => &icons::VIEW,
@@ -333,6 +516,8 @@ fn relation_node(
         .radius(999.0)
         .center()
         .hover_fill(t.hover_surface)
+        .press_scale(0.92)
+        .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
         .cursor(Cursor::Pointer)
         .role("button")
         .label(format!("Select rows from {rel_key}"))
@@ -371,7 +556,7 @@ fn relation_node(
                 .px(6.0)
                 .py(2.0)
                 .gap(5.0)
-                .radius(10.0)
+                .radius(t.radius_sm)
                 .continuous_corners()
                 .hover_fill(t.hover_surface)
                 .center_y()
@@ -416,7 +601,7 @@ fn relation_node(
         })
         .child(col_list)
         .build(k)
-        .radius(10.0)
+        .radius(t.radius_sm)
         .continuous_corners()
 }
 

@@ -3,7 +3,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedConnection {
     pub id: String,
     pub name: String,
@@ -46,6 +46,35 @@ pub fn upsert(conn: &Connection, c: &SavedConnection) -> Result<(), StoreError> 
     Ok(())
 }
 
+pub fn list(conn: &Connection) -> Result<Vec<SavedConnection>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, host, port, dbname, username, ssl_mode
+         FROM connections
+         ORDER BY name COLLATE NOCASE ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(SavedConnection {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            host: r.get(2)?,
+            port: r.get(3)?,
+            dbname: r.get(4)?,
+            username: r.get(5)?,
+            ssl_mode: r.get(6)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+pub fn delete(conn: &Connection, id: &str) -> Result<bool, StoreError> {
+    let affected = conn.execute("DELETE FROM connections WHERE id = ?1", params![id])?;
+    Ok(affected > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +92,47 @@ mod tests {
             ssl_mode: "prefer".into(),
         };
         upsert(&conn, &c).unwrap();
+    }
+
+    #[test]
+    fn list_and_delete_roundtrip() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        assert!(list(&conn).unwrap().is_empty());
+        assert!(!delete(&conn, "missing").unwrap());
+
+        let c1 = SavedConnection {
+            id: "2".into(),
+            name: "prod-analytics".into(),
+            host: "db.prod.internal".into(),
+            port: 5432,
+            dbname: "analytics".into(),
+            username: "analyst".into(),
+            ssl_mode: "require".into(),
+        };
+        let c2 = SavedConnection {
+            id: "1".into(),
+            name: "local-dev".into(),
+            host: "localhost".into(),
+            port: 5432,
+            dbname: "postgres".into(),
+            username: "postgres".into(),
+            ssl_mode: "prefer".into(),
+        };
+        upsert(&conn, &c1).unwrap();
+        upsert(&conn, &c2).unwrap();
+
+        let all = list(&conn).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].name, "local-dev");
+        assert_eq!(all[1].name, "prod-analytics");
+
+        assert!(delete(&conn, "1").unwrap());
+        assert!(!delete(&conn, "1").unwrap());
+
+        let remaining = list(&conn).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "2");
     }
 
     /// §24: the SQLite file must never contain a password — there is not even

@@ -1,10 +1,12 @@
-//! Query history floating card backed by FTS search via `AppCommand::HistorySearch`.
+//! Floating Apple Liquid Glass right-hand Query History sidebar backed by FTS search.
 
-use rune::{col, el, row, spacer, text, Color, Cursor, El, ScrollSpec, Span, TextStyle};
+use rune::{
+    col, el, row, spacer, text, BackdropBlur, Color, Cursor, El, ScrollSpec, Span, TextStyle,
+};
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Kit, TextInput};
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Theme, SPRING_PRESS_DOWN, SPRING_PRESS_UP};
 use crate::{AppCommand, PgnativeApp};
 
 /// Truncate a SQL history preview at 300 bytes on a valid UTF-8 char boundary.
@@ -138,7 +140,9 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
                 .w_full()
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.hover_surface)
-                .radius(10.0)
+                .press_scale(0.98)
+                .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
+                .radius(t.radius_sm)
                 .continuous_corners()
                 .px(10.0)
                 .py(8.0)
@@ -162,15 +166,17 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
     };
 
     col()
-        .w(272.0)
+        .w(276.0)
         .h_full()
         .min_h(0.0)
-        .radius(16.0)
+        .radius(t.radius_card)
         .continuous_corners()
-        .clip_rounded(16.0)
-        .fill(t.panel)
-        .border(1.0, t.glass_border)
-        .shadow(4.0, 20.0, t.card_shadow)
+        .clip_rounded(t.radius_card)
+        .backdrop_blur(BackdropBlur::new(24.0))
+        .fill(t.glass_sidebar_bg)
+        .gradient(t.glass_sheen_top, t.glass_sheen_bottom)
+        .border(1.0, t.glass_rim)
+        .shadow(6.0, 24.0, t.card_shadow)
         .box_shadow(t.inset_top_highlight())
         .child(header)
         .child(search)
