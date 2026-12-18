@@ -1272,12 +1272,11 @@ impl PgnativeApp {
         let mut header = row()
             .key("workspace-header")
             .w_full()
-            .h(48.0)
-            .px(14.0)
+            .h(46.0)
+            .px(12.0)
             .gap(8.0)
             .center_y()
-            .fill(t.content_bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border);
+            .fill(t.content_bg);
 
         if !self.explorer_open {
             header = header.child(
@@ -1285,6 +1284,11 @@ impl PgnativeApp {
                     .key("reopen-explorer-btn")
                     .size(30.0, 30.0)
                     .radius(999.0)
+                    .clip_rounded(999.0)
+                    .backdrop_blur(BackdropBlur::new(24.0))
+                    .fill(t.glass_regular_bg)
+                    .border(1.0, t.glass_rim)
+                    .shadow(2.0, 10.0, t.card_shadow)
                     .center()
                     .hover_fill(t.hover_surface)
                     .press_scale(0.94)
@@ -1297,21 +1301,26 @@ impl PgnativeApp {
                         app.explorer_open = true;
                     })
                     .child(
-                        icon(&crate::ui::icons::SIDEBAR_LEFT, 14.5)
+                        icon(&crate::ui::icons::SIDEBAR_LEFT, 14.0)
                             .color(t.text_secondary)
                             .a11y_hidden(),
                     ),
             );
         }
 
-        // Apple Segmented Pill Tabs with matched sliding highlight
+        // Floating macOS Tahoe Liquid Glass tab capsule
         let mut tab_capsule = row()
             .key("editor-tabs")
-            .padding(3.0)
+            .h(30.0)
+            .px(3.0)
             .gap(2.0)
             .center_y()
             .radius(999.0)
-            .fill(t.field_bg);
+            .clip_rounded(999.0)
+            .backdrop_blur(BackdropBlur::new(24.0))
+            .fill(t.glass_regular_bg)
+            .border(1.0, t.glass_rim)
+            .shadow(2.0, 10.0, t.card_shadow);
 
         for tab_id in &self.tab_order {
             let active = self.active_tab.as_deref() == Some(tab_id.as_str());
@@ -1319,8 +1328,8 @@ impl PgnativeApp {
 
             let mut tab_pill = row()
                 .key(format!("tab-btn-{tab_id}"))
-                .h(26.0)
-                .px(12.0)
+                .h(24.0)
+                .px(11.0)
                 .gap(6.0)
                 .center_y()
                 .radius(999.0)
@@ -1397,7 +1406,7 @@ impl PgnativeApp {
 
         let new_tab_btn = row()
             .key("tab-add-btn")
-            .size(26.0, 26.0)
+            .size(24.0, 24.0)
             .radius(999.0)
             .center()
             .hover_fill(t.hover_surface)
@@ -1409,7 +1418,7 @@ impl PgnativeApp {
             .hit()
             .on_press(|app: &mut Self| app.create_new_tab())
             .child(
-                icon(&crate::ui::icons::PLUS, 13.0)
+                icon(&crate::ui::icons::PLUS, 12.5)
                     .color(t.text_secondary)
                     .a11y_hidden(),
             );
@@ -1437,9 +1446,9 @@ impl PgnativeApp {
 
         let status_pill = row()
             .key("conn-status-pill")
-            .h(28.0)
-            .px(11.0)
-            .gap(7.0)
+            .h(24.0)
+            .px(10.0)
+            .gap(6.0)
             .center_y()
             .radius(999.0)
             .fill(if self.connections_open {
@@ -1474,36 +1483,36 @@ impl PgnativeApp {
             )
             .child(
                 text(conn_name)
-                    .font(TextStyle::new(12.5, 500.0).lh(16.0))
+                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
                     .color(if is_connected {
                         t.text_primary
                     } else {
                         t.text_secondary
                     }),
             )
-            .child(icon(chevron_icon, 12.0).color(t.text_faint).a11y_hidden());
+            .child(icon(chevron_icon, 11.5).color(t.text_faint).a11y_hidden());
 
         let mut right_cluster = row()
             .key("workspace-header-capsule")
-            .h(36.0)
-            .px(4.0)
-            .gap(4.0)
+            .h(30.0)
+            .px(3.0)
+            .gap(2.0)
             .center_y()
             .radius(999.0)
             .clip_rounded(999.0)
-            .backdrop_blur(BackdropBlur::new(20.0))
+            .backdrop_blur(BackdropBlur::new(24.0))
             .fill(t.glass_regular_bg)
             .border(1.0, t.glass_rim)
-            .shadow(2.0, 8.0, t.card_shadow)
+            .shadow(2.0, 10.0, t.card_shadow)
             .child(status_pill);
 
         if let Some((badge_label, badge_color)) = self.tx_badge(t) {
             right_cluster = right_cluster.child(
                 row()
                     .key("tx-badge")
-                    .h(26.0)
-                    .px(9.0)
-                    .gap(6.0)
+                    .h(22.0)
+                    .px(8.0)
+                    .gap(5.0)
                     .center_y()
                     .radius(999.0)
                     .fill(t.field_bg)
@@ -1516,22 +1525,22 @@ impl PgnativeApp {
                     )
                     .child(
                         text(badge_label)
-                            .font(TextStyle::new(11.5, 600.0).mono().lh(14.0))
+                            .font(TextStyle::new(11.0, 600.0).mono().lh(14.0))
                             .color(t.text_primary),
                     ),
             );
         }
 
-        // Circular icon-only buttons: Refresh (F5) & History toggle
+        // Circular icon-only buttons: Refresh (F5) & History toggle (26x26)
         let mut refresh_btn = row()
             .key("header-refresh-btn")
-            .size(28.0, 28.0)
+            .size(26.0, 26.0)
             .radius(999.0)
             .center()
             .role("button")
             .label("Refresh schema (F5)")
             .child(
-                icon(&crate::ui::icons::REFRESH, 14.0)
+                icon(&crate::ui::icons::REFRESH, 13.0)
                     .color(if is_connected {
                         t.text_secondary
                     } else {
@@ -1556,7 +1565,7 @@ impl PgnativeApp {
 
         let history_btn = row()
             .key("header-history-btn")
-            .size(28.0, 28.0)
+            .size(26.0, 26.0)
             .radius(999.0)
             .center()
             .fill(if self.history_open {
@@ -1580,7 +1589,7 @@ impl PgnativeApp {
                 app.history_open = !app.history_open;
             })
             .child(
-                icon(&crate::ui::icons::SIDEBAR_RIGHT, 14.0)
+                icon(&crate::ui::icons::SIDEBAR_RIGHT, 13.0)
                     .color(if self.history_open {
                         t.text_primary
                     } else {
@@ -1722,11 +1731,10 @@ impl PgnativeApp {
         let is_connected = s.active_connection.is_some();
         let mut layer: Vec<El> = Vec::new();
 
-        // Compute inner width available to the opaque content workspace card for virtualized results.
+        // Compute inner width available to the edge-to-edge main workspace for virtualized results.
         let (win_w, _) = cx.window_size();
-        let sidebars_w = 20.0
-            + (if s.explorer_open { 262.0 } else { 0.0 })
-            + (if s.history_open { 286.0 } else { 0.0 });
+        let sidebars_w = (if s.explorer_open { 260.0 } else { 0.0 })
+            + (if s.history_open { 268.0 } else { 0.0 });
         let center_min_w = (win_w - sidebars_w).max(0.0);
 
         let results_view = rune::memo(
@@ -1747,12 +1755,7 @@ impl PgnativeApp {
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
-            .radius(t.radius_card)
-            .continuous_corners()
-            .clip_rounded(t.radius_card)
             .fill(t.content_bg)
-            .border(1.0, t.border)
-            .shadow(4.0, 16.0, t.card_shadow)
             .child(s.build_workspace_header(&t))
             .child(crate::ui::editor::view_editor(s, k, &mut layer))
             .child(results_view);
@@ -1775,9 +1778,9 @@ impl PgnativeApp {
         let explorer_slot = el()
             .key("explorer-slot")
             .h_full()
-            .animated_width(if s.explorer_open { 262.0 } else { 0.0 }, SPRING_LAYOUT)
+            .animated_width(if s.explorer_open { 260.0 } else { 0.0 }, SPRING_LAYOUT)
             .clip_x()
-            .child(col().w(262.0).h_full().pr(10.0).child(explorer_view));
+            .child(col().w(260.0).h_full().pl(8.0).py(8.0).child(explorer_view));
 
         let history_view = rune::memo(
             "history-panel",
@@ -1795,15 +1798,14 @@ impl PgnativeApp {
         let history_slot = el()
             .key("history-slot")
             .h_full()
-            .animated_width(if s.history_open { 286.0 } else { 0.0 }, SPRING_LAYOUT)
+            .animated_width(if s.history_open { 268.0 } else { 0.0 }, SPRING_LAYOUT)
             .clip_x()
-            .child(col().w(286.0).h_full().pl(10.0).child(history_view));
+            .child(col().w(268.0).h_full().child(history_view));
 
         let shell = row()
             .key("app-shell")
             .w_full()
             .h_full()
-            .padding(10.0)
             .motion(rune::tok::motion::SNAPPY)
             .child(explorer_slot)
             .child(workspace_card)
@@ -1813,7 +1815,7 @@ impl PgnativeApp {
             .key("app-backdrop")
             .w_full()
             .h_full()
-            .fill(t.outer_bg)
+            .fill(t.content_bg)
             .child(shell);
 
         if s.connections_open {

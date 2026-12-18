@@ -264,6 +264,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let editor_surface = row()
         .key("editor-surface")
         .w_full()
+        .pt(4.0)
         .fill(t.content_bg)
         .child(gutter)
         .child(
@@ -290,7 +291,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         );
     }
 
-    // Apple Capsule Action Strip (48pt, px(16.0))
+    // Native macOS Capsule Action Strip (40pt, px(14.0), 28pt buttons)
     let is_running = s.active_query.is_some();
     let is_connected = s.active_connection.is_some();
 
@@ -302,8 +303,8 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         .shortcut("Ctrl+Enter")
         .on_press(|app: &mut PgnativeApp| app.execute_active_tab())
         .build(k)
-        .h(34.0)
-        .px(18.0)
+        .h(28.0)
+        .px(13.0)
         .radius(999.0)
         .press_scale(0.97)
         .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP);
@@ -316,7 +317,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
             .shortcut("Esc")
             .on_press(|app: &mut PgnativeApp| app.cancel_active_query())
             .build(k)
-            .h(34.0)
+            .h(28.0)
             .radius(999.0)
             .press_scale(0.97)
             .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
@@ -329,7 +330,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
             .shortcut("Esc")
             .on_press(|app: &mut PgnativeApp| app.cancel_active_query())
             .build(k)
-            .h(34.0)
+            .h(28.0)
             .radius(999.0)
     };
 
@@ -345,8 +346,8 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let action_bar = row()
         .key("editor-action-bar")
         .w_full()
-        .h(48.0)
-        .px(16.0)
+        .h(40.0)
+        .px(14.0)
         .gap(8.0)
         .center_y()
         .fill(t.content_bg)

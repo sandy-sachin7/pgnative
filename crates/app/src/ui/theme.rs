@@ -41,8 +41,10 @@ pub struct Theme {
     pub content_elevated: Color,
     /// Floating Tahoe toolbar capsule fill (`rgba(40,40,44,0.84)` dark / `rgba(255,255,255,0.88)` light).
     pub glass_regular_bg: Color,
-    /// Floating Tahoe sidebar fill (`#19191C` dark / `#F4F4F6` light).
+    /// Floating Tahoe sidebar fill (`rgba(28,28,32,0.88)` dark / `rgba(244,244,247,0.88)` light).
     pub glass_sidebar_bg: Color,
+    /// Flush right inspector fill (`#18181B` dark / `#F5F5F7` light).
+    pub inspector_bg: Color,
     /// Modal sheet & completion popover fill (`rgba(34,34,38,0.94)` dark / `rgba(255,255,255,0.96)` light).
     pub modal_bg: Color,
     /// 1px floating toolbar capsule hairline (`rgba(255,255,255,0.11)` dark / `rgba(0,0,0,0.08)` light).
@@ -112,7 +114,8 @@ impl Theme {
             content_bg: Color::srgb_u8(30, 30, 33),
             content_elevated: Color::srgb_u8(38, 38, 42),
             glass_regular_bg: Color::srgba_u8(40, 40, 44, 214),
-            glass_sidebar_bg: Color::srgb_u8(25, 25, 28),
+            glass_sidebar_bg: Color::srgba_u8(28, 28, 32, 224),
+            inspector_bg: Color::srgb_u8(24, 24, 27),
             modal_bg: Color::srgba_u8(34, 34, 38, 240),
             glass_rim: Color::srgba_u8(255, 255, 255, 28),
             modal_rim: Color::srgba_u8(255, 255, 255, 31),
@@ -153,7 +156,8 @@ impl Theme {
             content_bg: Color::WHITE,
             content_elevated: Color::WHITE,
             glass_regular_bg: Color::srgba_u8(255, 255, 255, 224),
-            glass_sidebar_bg: Color::srgb_u8(244, 244, 246),
+            glass_sidebar_bg: Color::srgba_u8(244, 244, 247, 224),
+            inspector_bg: Color::srgb_u8(245, 245, 247),
             modal_bg: Color::srgba_u8(255, 255, 255, 245),
             glass_rim: Color::srgba_u8(0, 0, 0, 20),
             modal_rim: Color::srgba_u8(0, 0, 0, 26),
@@ -240,9 +244,9 @@ impl Theme {
         k.elevation = k.elevation.with_input(Vec::new());
         let field = FieldMetrics::kit(&k);
         k.metrics.field = Some(FieldMetrics {
-            height: 34.0,
-            large_height: 38.0,
-            padding_x: 12.0,
+            height: 28.0,
+            large_height: 32.0,
+            padding_x: 10.0,
             radius: 8.0,
             ..field
         });
@@ -255,28 +259,28 @@ impl Theme {
                 icon: 12.0,
             },
             small: ButtonMetrics {
-                height: 30.0,
-                padding_x: 12.0,
+                height: 24.0,
+                padding_x: 10.0,
                 radius: 999.0,
-                icon: 14.0,
+                icon: 12.5,
             },
             regular: ButtonMetrics {
-                height: 34.0,
+                height: 28.0,
+                padding_x: 13.0,
+                radius: 999.0,
+                icon: 13.5,
+            },
+            large: ButtonMetrics {
+                height: 32.0,
                 padding_x: 16.0,
                 radius: 999.0,
                 icon: 14.0,
             },
-            large: ButtonMetrics {
-                height: 38.0,
-                padding_x: 20.0,
+            extra_large: ButtonMetrics {
+                height: 36.0,
+                padding_x: 18.0,
                 radius: 999.0,
                 icon: 15.0,
-            },
-            extra_large: ButtonMetrics {
-                height: 42.0,
-                padding_x: 22.0,
-                radius: 999.0,
-                icon: 16.0,
             },
         });
 

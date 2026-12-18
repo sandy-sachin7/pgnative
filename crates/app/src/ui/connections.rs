@@ -8,7 +8,8 @@ use rune::{
     Transition,
 };
 use rune_kit::{
-    Button, Callout, CalloutVariant, ControlSize, Kit, Select, SelectAppearance, TextInput,
+    Button, Callout, CalloutVariant, ControlSize, FieldMetrics, Kit, Select, SelectAppearance,
+    TextInput,
 };
 
 use crate::ui::icons;
@@ -131,21 +132,48 @@ impl ConnectionFormEdits {
     }
 }
 
-fn field_label(label: &str, color: Color) -> El {
-    text(label)
-        .font(TextStyle::new(11.5, 500.0).lh(16.0))
-        .color(color)
+fn grouped_row(key: &str, label: &str, t: &Theme, input: El) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(38.0)
+        .px(12.0)
+        .center_y()
+        .child(
+            text(label)
+                .w(108.0)
+                .font(TextStyle::new(13.0, 500.0).lh(17.0))
+                .color(t.text_primary),
+        )
+        .child(col().grow(1.0).shrink().min_w(0.0).child(input))
 }
 
-fn labeled_field(key: &str, label: &str, color: Color, input: El) -> El {
-    col()
+fn grouped_inset(key: &'static str, t: &Theme, rows: Vec<El>) -> El {
+    let fill = if t.is_dark {
+        Color::srgba_u8(255, 255, 255, 13)
+    } else {
+        Color::srgba_u8(0, 0, 0, 9)
+    };
+    let mut group = col()
         .key(key)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
-        .child(field_label(label, color))
-        .child(input.radius(10.0).continuous_corners())
+        .w_full()
+        .radius(10.0)
+        .continuous_corners()
+        .clip_rounded(10.0)
+        .fill(fill)
+        .border(1.0, t.border);
+    for (idx, r) in rows.into_iter().enumerate() {
+        if idx > 0 {
+            group = group.child(
+                col()
+                    .pl(12.0)
+                    .a11y_hidden()
+                    .child(el().w_full().h(1.0).fill(t.border)),
+            );
+        }
+        group = group.child(r);
+    }
+    group
 }
 
 /// Push the floating Apple Liquid Glass Connections modal sheet into `layer`.
@@ -489,16 +517,31 @@ fn build_create_form(
     t: &Theme,
     select_layer: &mut Vec<El>,
 ) -> (El, El, El) {
-    let label_color = t.text_secondary;
+    // Native macOS System Settings-style grouped row field kit: borderless at rest, crisp focus ring.
+    let mut row_kit = k.clone();
+    row_kit.c.bg_base = Color::TRANSPARENT;
+    row_kit.c.hover = Color::TRANSPARENT;
+    row_kit.c.border_focus = t.accent;
+    row_kit.elevation = row_kit.elevation.with_input(Vec::new());
+    let row_field = FieldMetrics::kit(&row_kit);
+    row_kit.metrics.field = Some(FieldMetrics {
+        height: 28.0,
+        large_height: 30.0,
+        padding_x: 6.0,
+        radius: 6.0,
+        ..row_field
+    });
+    let rk = &row_kit;
+
     let is_manual = s.connect_mode_manual;
 
-    // Apple Segmented Pill Switcher with matchedGeometryEffect sliding pill
+    // Apple Segmented Pill Switcher (28pt total height) with matchedGeometryEffect sliding pill
     let seg_btn = |key: &'static str, label: &'static str, active: bool, target_manual: bool| {
         let mut el_btn = row()
             .key(key)
             .grow(1.0)
-            .h(30.0)
-            .px(14.0)
+            .h(24.0)
+            .px(12.0)
             .center()
             .radius(999.0)
             .hover_fill(if active {
@@ -535,7 +578,7 @@ fn build_create_form(
 
         el_btn.child(
             text(label)
-                .font(TextStyle::new(12.5, if active { 600.0 } else { 500.0 }).lh(16.0))
+                .font(TextStyle::new(12.0, if active { 600.0 } else { 500.0 }).lh(16.0))
                 .color(if active {
                     t.text_primary
                 } else {
@@ -547,8 +590,9 @@ fn build_create_form(
     let mode_switcher = row()
         .key("conn-mode-switcher")
         .w_full()
-        .padding(3.0)
-        .gap(3.0)
+        .h(28.0)
+        .padding(2.0)
+        .gap(2.0)
         .radius(999.0)
         .fill(t.field_bg)
         .child(seg_btn(
@@ -566,7 +610,7 @@ fn build_create_form(
         .width(None)
         .on_edit(|app: &mut PgnativeApp| &mut app.connection_edits.password)
         .on_change(|app: &mut PgnativeApp, _| app.sync_connection_form_from_edits())
-        .build(k);
+        .build(rk);
 
     let form_fields = if is_manual {
         let name_input = TextInput::new(&s.connection_edits.name)
@@ -575,7 +619,7 @@ fn build_create_form(
             .width(None)
             .on_edit(|app: &mut PgnativeApp| &mut app.connection_edits.name)
             .on_change(|app: &mut PgnativeApp, _| app.sync_connection_form_from_edits())
-            .build(k);
+            .build(rk);
 
         let host_input = TextInput::new(&s.connection_edits.host)
             .label("Host")
@@ -583,7 +627,7 @@ fn build_create_form(
             .width(None)
             .on_edit(|app: &mut PgnativeApp| &mut app.connection_edits.host)
             .on_change(|app: &mut PgnativeApp, _| app.sync_connection_form_from_edits())
-            .build(k);
+            .build(rk);
 
         let port_input = TextInput::new(&s.connection_edits.port)
             .label("Port")
@@ -591,7 +635,7 @@ fn build_create_form(
             .width(None)
             .on_edit(|app: &mut PgnativeApp| &mut app.connection_edits.port)
             .on_change(|app: &mut PgnativeApp, _| app.sync_connection_form_from_edits())
-            .build(k);
+            .build(rk);
 
         let db_input = TextInput::new(&s.connection_edits.dbname)
             .label("Database")
@@ -599,7 +643,7 @@ fn build_create_form(
             .width(None)
             .on_edit(|app: &mut PgnativeApp| &mut app.connection_edits.dbname)
             .on_change(|app: &mut PgnativeApp, _| app.sync_connection_form_from_edits())
-            .build(k);
+            .build(rk);
 
         let user_input = TextInput::new(&s.connection_edits.username)
             .label("Username")
@@ -607,7 +651,7 @@ fn build_create_form(
             .width(None)
             .on_edit(|app: &mut PgnativeApp| &mut app.connection_edits.username)
             .on_change(|app: &mut PgnativeApp, _| app.sync_connection_form_from_edits())
-            .build(k);
+            .build(rk);
 
         let ssl_select = Select::new("ssl-mode-select", &SSL_MODES)
             .appearance(SelectAppearance::Field)
@@ -625,61 +669,21 @@ fn build_create_form(
                 mode.clone_into(&mut app.connection_form.ssl_mode);
                 app.connection_edits.ssl_open = false;
             })
-            .build(k, select_layer);
+            .build(rk, select_layer);
 
-        col()
-            .key("conn-manual-fields")
-            .w_full()
-            .gap(12.0)
-            .child(labeled_field("conn-name", "Name", label_color, name_input))
-            .child(
-                row()
-                    .key("conn-row-host")
-                    .w_full()
-                    .gap(12.0)
-                    .child(labeled_field("conn-host", "Host", label_color, host_input))
-                    .child(
-                        col()
-                            .key("conn-port-wrap")
-                            .w(112.0)
-                            .gap(5.0)
-                            .child(field_label("Port", label_color))
-                            .child(port_input.radius(8.0).continuous_corners()),
-                    ),
-            )
-            .child(
-                row()
-                    .key("conn-row-db")
-                    .w_full()
-                    .gap(12.0)
-                    .child(labeled_field("conn-db", "Database", label_color, db_input))
-                    .child(labeled_field(
-                        "conn-user",
-                        "Username",
-                        label_color,
-                        user_input,
-                    )),
-            )
-            .child(
-                row()
-                    .key("conn-row-sec")
-                    .w_full()
-                    .gap(12.0)
-                    .child(labeled_field(
-                        "conn-pw-field",
-                        "Password",
-                        label_color,
-                        password_input,
-                    ))
-                    .child(
-                        col()
-                            .key("conn-ssl-wrap")
-                            .w(156.0)
-                            .gap(5.0)
-                            .child(field_label("SSL mode", label_color))
-                            .child(ssl_select.radius(10.0).continuous_corners()),
-                    ),
-            )
+        grouped_inset(
+            "conn-manual-fields",
+            t,
+            vec![
+                grouped_row("conn-name", "Name", t, name_input),
+                grouped_row("conn-host", "Host", t, host_input),
+                grouped_row("conn-port-wrap", "Port", t, port_input),
+                grouped_row("conn-db", "Database", t, db_input),
+                grouped_row("conn-user", "Username", t, user_input),
+                grouped_row("conn-pw-field", "Password", t, password_input),
+                grouped_row("conn-ssl-wrap", "SSL mode", t, ssl_select),
+            ],
+        )
     } else {
         let url_input = TextInput::new(&s.connection_edits.url)
             .label("Connection URL")
@@ -687,24 +691,16 @@ fn build_create_form(
             .width(None)
             .on_edit(|app: &mut PgnativeApp| &mut app.connection_edits.url)
             .on_change(|app: &mut PgnativeApp, _| app.sync_connection_form_from_edits())
-            .build(k);
+            .build(rk);
 
-        col()
-            .key("conn-url-fields")
-            .w_full()
-            .gap(12.0)
-            .child(labeled_field(
-                "conn-url-field",
-                "Connection URL",
-                label_color,
-                url_input,
-            ))
-            .child(labeled_field(
-                "conn-pw-field",
-                "Password (optional override)",
-                label_color,
-                password_input,
-            ))
+        grouped_inset(
+            "conn-url-fields",
+            t,
+            vec![
+                grouped_row("conn-url-field", "URL", t, url_input),
+                grouped_row("conn-pw-field", "Password", t, password_input),
+            ],
+        )
     };
 
     let cancel_btn = Button::new("Cancel")

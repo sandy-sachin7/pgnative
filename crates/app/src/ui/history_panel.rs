@@ -1,4 +1,4 @@
-//! Floating Apple Liquid Glass right-hand Query History sidebar backed by FTS search.
+//! Flush right-hand Query History inspector backed by FTS search.
 
 use rune::{col, el, row, spacer, text, Color, Cursor, El, ScrollSpec, Span, TextStyle};
 use rune_kit::syntax::Highlighter;
@@ -39,7 +39,7 @@ pub(crate) fn highlight_history_entries(
         .collect()
 }
 
-/// Render the floating right-hand query history squircle card.
+/// Render the flush right-hand query history inspector.
 #[must_use]
 pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
     let t = Theme::for_kit(k);
@@ -164,15 +164,11 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
     };
 
     col()
-        .w(276.0)
+        .w(268.0)
         .h_full()
         .min_h(0.0)
-        .radius(t.radius_card)
-        .continuous_corners()
-        .clip_rounded(t.radius_card)
-        .fill(t.glass_sidebar_bg)
-        .border(1.0, t.sidebar_border)
-        .shadow(4.0, 16.0, t.card_shadow)
+        .fill(t.inspector_bg)
+        .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
         .child(header)
         .child(search)
         .child(

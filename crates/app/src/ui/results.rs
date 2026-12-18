@@ -129,7 +129,7 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
             )
             .child(
                 Button::new(cta_label)
-                    .control_size(ControlSize::Large)
+                    .control_size(ControlSize::Regular)
                     .skin(t.primary_button_skin(k))
                     .on_press(|app: &mut PgnativeApp| {
                         app.open_connections_modal();
@@ -284,7 +284,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
         container = container.child(grid_viewport);
     }
 
-    // Clean 36pt bottom footer bar
+    // Native macOS 24pt status bar
     let status_label = match store_state {
         StoreState::Streaming => {
             if s.active_query.is_some() {
@@ -309,31 +309,31 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
     let mut footer = row()
         .key("results-footer")
         .w_full()
-        .h(36.0)
-        .px(16.0)
-        .gap(10.0)
+        .h(24.0)
+        .px(12.0)
+        .gap(8.0)
         .center_y()
         .fill(t.content_bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(
             text(status_label)
-                .font(TextStyle::new(11.5, 500.0).mono().lh(16.0))
+                .font(TextStyle::new(11.0, 400.0).lh(14.0))
                 .color(t.text_secondary),
         );
 
     if let Some(export_msg) = &s.export_status {
         footer = footer.child(
             text(export_msg.as_str())
-                .font(TextStyle::new(11.5, 400.0).lh(16.0))
+                .font(TextStyle::new(11.0, 400.0).lh(14.0))
                 .color(t.text_faint),
         );
     }
 
     let export_btn = if can_export {
         Button::new("Export CSV")
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Mini)
             .icon(&icons::DOWNLOAD)
-            .skin(t.tonal_button_skin(k))
+            .skin(t.toolbar_toggle_skin(k, false))
             .on_press(move |app: &mut PgnativeApp| {
                 if let Some(qid) = export_target {
                     app.export_status = None;
@@ -345,16 +345,20 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
                 }
             })
             .build(k)
+            .h(20.0)
+            .px(8.0)
             .press_scale(0.97)
             .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
     } else {
         Button::new("Export CSV")
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Mini)
             .icon(&icons::DOWNLOAD)
             .variant(ButtonVariant::Ghost)
             .disabled(true)
             .on_press(|_: &mut PgnativeApp| {})
             .build(k)
+            .h(20.0)
+            .px(8.0)
     };
 
     footer = footer.child(spacer()).child(export_btn);

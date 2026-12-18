@@ -3,7 +3,9 @@
 use pgnative_schema::model::relation::Relation;
 use pgnative_schema::model::types::{Nullability, RelationKind};
 use pgnative_schema::model::SchemaModel;
-use rune::{col, el, icon, row, spacer, text, Color, Cursor, El, ScrollSpec, TextStyle, Tx};
+use rune::{
+    col, el, icon, row, spacer, text, BackdropBlur, Color, Cursor, El, ScrollSpec, TextStyle, Tx,
+};
 use rune_kit::{Collapsible, ControlSize, Kit, TextInput};
 
 use crate::ui::icons;
@@ -136,9 +138,9 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
     let theme_icon = if t.is_dark { &icons::SUN } else { &icons::MOON };
     let theme_pill = row()
         .key("sidebar-theme-pill")
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
+        .h(24.0)
+        .px(9.0)
+        .gap(5.0)
         .center_y()
         .radius(999.0)
         .fill(t.field_bg)
@@ -150,10 +152,10 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
         .label(format!("Switch to {theme_label} theme"))
         .hit()
         .on_press(|app: &mut PgnativeApp, tx: &mut Tx| app.toggle_theme(tx))
-        .child(icon(theme_icon, 13.0).color(t.text_secondary).a11y_hidden())
+        .child(icon(theme_icon, 12.0).color(t.text_secondary).a11y_hidden())
         .child(
             text(theme_label)
-                .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                .font(TextStyle::new(11.5, 500.0).lh(15.0))
                 .color(t.text_secondary),
         );
 
@@ -166,8 +168,8 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
     let footer = row()
         .key("explorer-footer")
         .w_full()
-        .h(44.0)
-        .px(12.0)
+        .h(38.0)
+        .px(10.0)
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(theme_pill)
@@ -182,12 +184,13 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
         .w(252.0)
         .h_full()
         .min_h(0.0)
-        .radius(t.radius_card)
+        .radius(14.0)
         .continuous_corners()
-        .clip_rounded(t.radius_card)
+        .clip_rounded(14.0)
+        .backdrop_blur(BackdropBlur::new(28.0))
         .fill(t.glass_sidebar_bg)
         .border(1.0, t.sidebar_border)
-        .shadow(4.0, 16.0, t.card_shadow)
+        .shadow(4.0, 18.0, t.card_shadow)
         .child(header)
         .child(search_bar)
         .child(
