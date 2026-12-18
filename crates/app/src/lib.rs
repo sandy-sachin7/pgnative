@@ -1065,7 +1065,7 @@ impl PgnativeApp {
         let conn_name = if is_connected {
             s.active_connection_name.as_deref().unwrap_or("Connected")
         } else {
-            "Connect..."
+            "Connect"
         };
         let chevron_icon = if s.connections_open {
             &crate::ui::icons::CHEVRON_UP
@@ -1081,23 +1081,15 @@ impl PgnativeApp {
             .center_y()
             .radius(999.0)
             .fill(if s.connections_open {
-                t.accent_dim
+                t.active_toggle_bg
             } else {
-                t.elevated
+                t.field_bg
             })
             .hover_fill(if s.connections_open {
-                t.accent_dim
+                t.active_toggle_bg
             } else {
                 t.hover_surface
             })
-            .border(
-                1.0,
-                if s.connections_open {
-                    t.accent
-                } else {
-                    t.border
-                },
-            )
             .cursor(Cursor::Pointer)
             .role("button")
             .a11y_selected(s.connections_open)
@@ -1107,11 +1099,6 @@ impl PgnativeApp {
                 app.connections_open = !app.connections_open;
             })
             .child(
-                icon(&crate::ui::icons::DATABASE, 14.0)
-                    .color(if is_connected { t.accent } else { t.text_faint })
-                    .a11y_hidden(),
-            )
-            .child(
                 el().size(7.0, 7.0)
                     .radius(3.5)
                     .fill(conn_dot_color)
@@ -1119,7 +1106,7 @@ impl PgnativeApp {
             )
             .child(
                 text(conn_name)
-                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                    .font(TextStyle::new(12.5, 500.0).lh(16.0))
                     .color(if is_connected {
                         t.text_primary
                     } else {
@@ -1128,33 +1115,16 @@ impl PgnativeApp {
             )
             .child(icon(chevron_icon, 12.0).color(t.text_faint).a11y_hidden());
 
-        let brand = row()
+        let brand = text("pgNative")
             .key("brand-mark")
-            .gap(7.0)
-            .center_y()
-            .child(
-                row()
-                    .size(22.0, 22.0)
-                    .radius(5.0)
-                    .center()
-                    .fill(t.accent_dim)
-                    .child(
-                        icon(&crate::ui::icons::DATABASE, 13.0)
-                            .color(t.accent)
-                            .a11y_hidden(),
-                    ),
-            )
-            .child(
-                text("pgNative")
-                    .font(TextStyle::new(13.5, 700.0).lh(18.0))
-                    .color(t.text_primary),
-            );
+            .font(TextStyle::new(14.0, 500.0).lh(18.0))
+            .color(t.text_primary);
 
         let mut top_bar = row()
             .key("top-bar")
             .w_full()
             .h(44.0)
-            .px(12.0)
+            .px(14.0)
             .gap(10.0)
             .center_y()
             .fill(t.panel)
@@ -1168,12 +1138,11 @@ impl PgnativeApp {
                 row()
                     .key("tx-badge")
                     .h(24.0)
-                    .px(8.0)
-                    .gap(5.0)
+                    .px(9.0)
+                    .gap(6.0)
                     .center_y()
                     .radius(999.0)
-                    .fill(badge_color.alpha(0.16))
-                    .border(1.0, badge_color.alpha(0.75))
+                    .fill(t.field_bg)
                     .child(
                         el().size(6.0, 6.0)
                             .radius(3.0)
@@ -1182,8 +1151,8 @@ impl PgnativeApp {
                     )
                     .child(
                         text(badge_label)
-                            .font(TextStyle::new(11.0, 700.0).mono().lh(14.0))
-                            .color(badge_color),
+                            .font(TextStyle::new(11.5, 500.0).mono().lh(14.0))
+                            .color(t.text_secondary),
                     ),
             );
         }

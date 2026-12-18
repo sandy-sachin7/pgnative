@@ -6,7 +6,7 @@ use std::rc::Rc;
 use pgnative_results::store::StoreState;
 use pgnative_results::value::{CellValue, Row};
 use pgnative_results::viewport::ViewportState;
-use rune::{col, el, icon, row, spacer, text, Align, Cursor, El, GrowthSpec, TextStyle};
+use rune::{col, el, row, spacer, text, Align, Cursor, El, GrowthSpec, TextStyle};
 use rune_kit::{Button, ButtonVariant, Callout, CalloutVariant, ControlSize, Kit, ScrollBar};
 
 use crate::ui::icons;
@@ -14,7 +14,7 @@ use crate::ui::theme::Theme;
 use crate::{AppCommand, ExportFormat, PgnativeApp};
 
 const GUTTER_WIDTH: f32 = 44.0;
-const ROW_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 30.0;
 
 fn column_width(header: &str, sample: Option<&CellValue>) -> f32 {
     let base: f32 = match sample {
@@ -76,41 +76,6 @@ fn compute_column_widths(columns: &[String], first_row: Option<&Row>) -> Vec<f32
         .collect()
 }
 
-fn keycap(label: &str, t: &Theme) -> El {
-    row()
-        .px(6.0)
-        .py(2.0)
-        .radius(4.0)
-        .fill(t.elevated)
-        .border(1.0, t.border)
-        .center_y()
-        .child(
-            text(label)
-                .font(TextStyle::new(11.0, 500.0).mono().lh(14.0))
-                .color(t.text_secondary),
-        )
-}
-
-fn shortcut_hint(keys: &[&str], desc: &str, t: &Theme) -> El {
-    let mut item = row().gap(4.0).center_y();
-    for (idx, k_label) in keys.iter().enumerate() {
-        if idx > 0 {
-            item = item.child(
-                text("+")
-                    .font(TextStyle::new(10.5, 400.0).lh(14.0))
-                    .color(t.text_faint),
-            );
-        }
-        item = item.child(keycap(k_label, t));
-    }
-    item.child(
-        text(desc)
-            .font(TextStyle::new(11.5, 400.0).lh(16.0))
-            .color(t.text_faint)
-            .ml(2.0),
-    )
-}
-
 fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
     if s.active_query.is_some() {
         return col()
@@ -139,21 +104,12 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
             .px(24.0)
             .gap(16.0)
             .child(
-                row()
-                    .size(40.0, 40.0)
-                    .radius(10.0)
-                    .center()
-                    .fill(t.accent_dim)
-                    .border(1.0, t.accent.alpha(0.3))
-                    .child(icon(&icons::DATABASE, 18.0).color(t.accent).a11y_hidden()),
-            )
-            .child(
                 col()
                     .center_y()
-                    .gap(4.0)
+                    .gap(6.0)
                     .child(
                         text("No active connection")
-                            .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                            .font(TextStyle::new(15.0, 500.0).lh(20.0))
                             .color(t.text_primary)
                             .align(Align::Center),
                     )
@@ -161,15 +117,14 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
                         text(
                             "Connect to a PostgreSQL database to run queries and inspect results.",
                         )
-                        .font(TextStyle::new(12.5, 400.0).lh(18.0))
+                        .font(TextStyle::new(13.0, 400.0).lh(19.0))
                         .color(t.text_secondary)
                         .align(Align::Center),
                     ),
             )
             .child(
-                Button::new("Connect to PostgreSQL")
-                    .control_size(ControlSize::Regular)
-                    .icon(&icons::DATABASE)
+                Button::new("Connect")
+                    .control_size(ControlSize::Large)
                     .skin(t.primary_button_skin(k))
                     .on_press(|app: &mut PgnativeApp| {
                         app.connections_open = true;
@@ -177,14 +132,10 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
                     .build(k),
             )
             .child(
-                row()
-                    .key("empty-shortcuts")
-                    .pt(4.0)
-                    .gap(16.0)
-                    .center_y()
-                    .child(shortcut_hint(&["Ctrl", "Enter"], "Run", t))
-                    .child(shortcut_hint(&["F5"], "Refresh schema", t))
-                    .child(shortcut_hint(&["Esc"], "Cancel", t)),
+                text("Ctrl+Enter to run · F5 to refresh · Esc to cancel")
+                    .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                    .color(t.text_faint)
+                    .align(Align::Center),
             );
     }
 
@@ -199,12 +150,12 @@ fn view_empty_state(s: &PgnativeApp, k: &Kit, t: &Theme) -> El {
         .gap(6.0)
         .child(
             text("Ready to query")
-                .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                .font(TextStyle::new(15.0, 500.0).lh(20.0))
                 .color(t.text_primary),
         )
         .child(
             text("Press Ctrl+Enter or click Run to execute the active tab.")
-                .font(TextStyle::new(12.5, 400.0).lh(18.0))
+                .font(TextStyle::new(13.0, 400.0).lh(19.0))
                 .color(t.text_secondary),
         )
 }
@@ -227,7 +178,7 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .fill(t.app_bg);
+        .fill(t.input);
 
     if let Some(err) = &s.query_error {
         container = container.child(
@@ -260,28 +211,22 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
         let content_width: f32 = GUTTER_WIDTH + col_widths.iter().sum::<f32>();
         let grid_width: f32 = content_width.max(min_viewport_w);
 
-        // Sticky column header band (edge-to-edge)
+        // Sticky column header band (32pt, clean Numbers/Sheets typography without vertical grid clutter)
         let mut header_row = row()
             .key("results-header-row")
             .w(grid_width)
-            .h(30.0)
+            .h(32.0)
             .fill(t.panel)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .center_y()
             .child(
-                row()
-                    .w(GUTTER_WIDTH)
-                    .h_full()
-                    .px(8.0)
-                    .center_y()
-                    .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
-                    .child(
-                        text("#")
-                            .font(TextStyle::new(11.0, 600.0).mono().lh(16.0))
-                            .color(t.text_faint)
-                            .align(Align::End)
-                            .w_full(),
-                    ),
+                row().w(GUTTER_WIDTH).h_full().px(10.0).center_y().child(
+                    text("#")
+                        .font(TextStyle::new(11.5, 500.0).mono().lh(16.0))
+                        .color(t.text_faint)
+                        .align(Align::End)
+                        .w_full(),
+                ),
             );
 
         for (idx, name) in columns.iter().enumerate() {
@@ -293,10 +238,9 @@ pub fn view_results(s: &PgnativeApp, k: &Kit, min_viewport_w: f32) -> El {
                     .h_full()
                     .px(10.0)
                     .center_y()
-                    .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
                     .child(
                         text(name.as_str())
-                            .font(TextStyle::new(11.5, 600.0).lh(16.0))
+                            .font(TextStyle::new(12.0, 500.0).lh(16.0))
                             .color(t.text_secondary)
                             .truncate(),
                     ),
@@ -413,9 +357,9 @@ fn build_result_row(
     let bg = if is_selected {
         t.row_selected
     } else if idx.is_multiple_of(2) {
-        t.row_alt
+        t.row_stripe
     } else {
-        t.app_bg
+        t.input
     };
 
     let snap = {
@@ -427,24 +371,20 @@ fn build_result_row(
     let gutter_cell = row()
         .w(GUTTER_WIDTH)
         .h_full()
-        .px(8.0)
+        .px(10.0)
         .center_y()
         .border_sides(
             if is_selected {
-                [0.0, 1.0, 0.0, 2.0]
+                [0.0, 0.0, 0.0, 2.0]
             } else {
-                [0.0, 1.0, 0.0, 0.0]
+                [0.0; 4]
             },
-            if is_selected {
-                t.accent
-            } else {
-                t.border.alpha(0.55)
-            },
+            t.accent,
         )
         .child(
             text(format!("{}", idx + 1))
                 .font(
-                    TextStyle::new(11.0, if is_selected { 600.0 } else { 400.0 })
+                    TextStyle::new(11.5, if is_selected { 500.0 } else { 400.0 })
                         .mono()
                         .lh(16.0),
                 )
@@ -462,14 +402,7 @@ fn build_result_row(
         } else {
             t.hover_surface
         })
-        .border_sides(
-            [0.0, 0.0, 1.0, 0.0],
-            if is_selected {
-                t.accent.alpha(0.35)
-            } else {
-                t.border.alpha(0.4)
-            },
-        )
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border.alpha(0.35))
         .center_y()
         .cursor(Cursor::Pointer)
         .role("row")
@@ -488,14 +421,15 @@ fn build_result_row(
         for (col_idx, cell) in row_data.cells.iter().enumerate() {
             let w = col_widths.get(col_idx).copied().unwrap_or(132.0);
             let cell_child = match cell {
-                CellValue::Null => row().px(5.0).py(1.0).radius(3.0).fill(t.null_bg).child(
-                    text("NULL")
-                        .font(TextStyle::new(11.0, 500.0).mono().italic().lh(15.0))
-                        .color(t.text_faint),
-                ),
+                CellValue::Null => text("null")
+                    .font(TextStyle::new(12.0, 400.0).mono().italic().lh(16.0))
+                    .color(t.text_faint)
+                    .align(Align::Start)
+                    .w_full()
+                    .truncate(),
                 CellValue::Bool(b) => text(if *b { "true" } else { "false" })
-                    .font(TextStyle::new(12.0, 500.0).mono().lh(16.0))
-                    .color(if *b { t.success } else { t.text_secondary })
+                    .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
+                    .color(if *b { t.text_primary } else { t.text_secondary })
                     .align(Align::Start)
                     .w_full()
                     .truncate(),
@@ -515,15 +449,7 @@ fn build_result_row(
                 }
             };
 
-            r = r.child(
-                row()
-                    .w(w)
-                    .h_full()
-                    .px(10.0)
-                    .center_y()
-                    .border_sides([0.0, 1.0, 0.0, 0.0], t.border.alpha(0.35))
-                    .child(cell_child),
-            );
+            r = r.child(row().w(w).h_full().px(10.0).center_y().child(cell_child));
         }
     } else {
         for &w in col_widths {

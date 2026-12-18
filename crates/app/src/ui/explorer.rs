@@ -4,7 +4,7 @@ use pgnative_schema::model::relation::Relation;
 use pgnative_schema::model::types::{Nullability, RelationKind};
 use pgnative_schema::model::SchemaModel;
 use rune::{col, icon, row, spacer, text, Cursor, El, ScrollSpec, TextStyle};
-use rune_kit::{Button, ButtonVariant, Collapsible, ControlSize, Kit, TextInput};
+use rune_kit::{Collapsible, ControlSize, Kit, TextInput};
 
 use crate::ui::icons;
 use crate::PgnativeApp;
@@ -21,12 +21,12 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
         .key("explorer-header")
         .w_full()
         .px(12.0)
-        .pt(10.0)
+        .pt(12.0)
         .pb(8.0)
         .center_y()
         .child(
             text("Explorer")
-                .font(TextStyle::new(11.5, 600.0).lh(16.0))
+                .font(TextStyle::new(12.0, 500.0).lh(16.0))
                 .color(t.text_secondary),
         );
 
@@ -61,22 +61,17 @@ pub fn view_explorer(s: &PgnativeApp, k: &Kit) -> El {
                     .key("explorer-empty")
                     .px(12.0)
                     .py(12.0)
-                    .gap(10.0)
+                    .gap(4.0)
                     .child(
-                        text("Not connected. Connect to browse schemas.")
+                        text("Not connected.")
+                            .font(TextStyle::new(12.0, 500.0).lh(18.0))
+                            .color(t.text_secondary),
+                    )
+                    .child(
+                        text("Select Connect in the top bar to browse schemas.")
                             .font(TextStyle::new(12.0, 400.0).lh(18.0))
                             .color(t.text_faint)
                             .wrap(),
-                    )
-                    .child(
-                        Button::new("Open Connections")
-                            .control_size(ControlSize::Small)
-                            .icon(&icons::DATABASE)
-                            .variant(ButtonVariant::Outline)
-                            .on_press(|app: &mut PgnativeApp| {
-                                app.connections_open = true;
-                            })
-                            .build(k),
                     )
             }
         }
@@ -244,34 +239,22 @@ fn relation_node(
     rel: &Relation,
 ) -> El {
     let t = crate::ui::theme::Theme::for_kit(k);
-    let (chip_label, chip_color) = match rel.kind {
-        RelationKind::Table => ("T", t.badge_table),
-        RelationKind::View => ("V", t.badge_view),
-        RelationKind::MaterializedView => ("MV", t.badge_mview),
-        RelationKind::ForeignTable => ("F", t.text_faint),
+    let rel_icon = match rel.kind {
+        RelationKind::Table | RelationKind::ForeignTable => &icons::TABLE,
+        RelationKind::View | RelationKind::MaterializedView => &icons::VIEW,
     };
     let rel_key = format!("{schema_name}.{}", rel.name);
     let is_open = s.expanded_relations.contains(&rel_key);
     let toggle_key = rel_key.clone();
 
-    let kind_chip = row()
-        .size(22.0, 16.0)
-        .radius(3.0)
-        .center()
-        .fill(chip_color.alpha(0.15))
-        .a11y_hidden()
-        .child(
-            text(chip_label)
-                .font(TextStyle::new(9.5, 700.0).mono().lh(12.0))
-                .color(chip_color),
-        );
+    let leading_icon = icon(rel_icon, 13.0).color(t.text_faint).a11y_hidden();
 
     let schema_for_query = schema_name.to_owned();
     let rel_for_query = rel.name.clone();
     let quick_query_btn = row()
         .key(format!("rel-query-{rel_key}"))
         .size(20.0, 20.0)
-        .radius(3.0)
+        .radius(4.0)
         .center()
         .hover_fill(t.hover_surface)
         .cursor(Cursor::Pointer)
@@ -309,24 +292,22 @@ fn relation_node(
 
             let mut col_row = row().w_full().gap(5.0).center_y().child(
                 text(col_def.name.as_str())
-                    .font(TextStyle::new(11.5, 500.0).mono().lh(16.0))
+                    .font(TextStyle::new(12.0, 400.0).mono().lh(17.0))
                     .color(t.text_primary)
                     .truncate(),
             );
 
             if is_pk {
                 col_row = col_row.child(
-                    row().px(4.0).py(0.5).radius(3.0).fill(t.accent_dim).child(
-                        text("PK")
-                            .font(TextStyle::new(9.0, 700.0).mono().lh(12.0))
-                            .color(t.accent),
-                    ),
+                    icon(&icons::KEY, 11.0)
+                        .color(t.text_secondary)
+                        .a11y_hidden(),
                 );
             }
 
             col_row = col_row.child(spacer()).child(
                 text(ty_display)
-                    .font(TextStyle::new(11.0, 400.0).mono().lh(16.0))
+                    .font(TextStyle::new(11.5, 400.0).mono().lh(17.0))
                     .color(t.text_faint),
             );
 
@@ -340,7 +321,7 @@ fn relation_node(
         .control_size(ControlSize::Small)
         .arrow_start()
         .arrow_always()
-        .leading(kind_chip)
+        .leading(leading_icon)
         .trailing(quick_query_btn)
         .on_toggle(move |app: &mut PgnativeApp| {
             if !app.expanded_relations.remove(&toggle_key) {

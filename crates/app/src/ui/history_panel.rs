@@ -1,6 +1,6 @@
 //! Query history panel backed by FTS search via `AppCommand::HistorySearch`.
 
-use rune::{col, row, spacer, text, Cursor, El, ScrollSpec, TextStyle};
+use rune::{col, el, row, spacer, text, Cursor, El, ScrollSpec, TextStyle};
 use rune_kit::syntax::Highlighter;
 use rune_kit::{Kit, TextInput};
 
@@ -29,12 +29,12 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
         .key("history-header")
         .w_full()
         .px(12.0)
-        .pt(10.0)
+        .pt(12.0)
         .pb(8.0)
         .center_y()
         .child(
             text("History")
-                .font(TextStyle::new(11.5, 600.0).lh(16.0))
+                .font(TextStyle::new(12.0, 500.0).lh(16.0))
                 .color(t.text_secondary),
         );
 
@@ -82,26 +82,28 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
                 .wrap(),
         )
     } else {
-        let mut list = col()
-            .key("history-list")
-            .w_full()
-            .gap(6.0)
-            .px(10.0)
-            .pb(12.0);
+        let mut list = col().key("history-list").w_full().px(6.0).pb(12.0);
         for (idx, entry) in s.history_results.iter().enumerate() {
+            if idx > 0 {
+                list = list.child(
+                    col()
+                        .px(10.0)
+                        .py(2.0)
+                        .a11y_hidden()
+                        .child(el().w_full().h(1.0).fill(t.border.alpha(0.65))),
+                );
+            }
             let preview = truncate_preview(entry);
             let highlights = Highlighter::builtin().highlight(Some("sql"), &preview);
             let spans = syntax_theme.spans(&highlights, 0);
             let full_sql = entry.clone();
-            let card = col()
+            let item = col()
                 .key(format!("history-item-{idx}"))
                 .w_full()
-                .fill(t.input)
-                .hover_fill(t.elevated)
-                .border(1.0, t.border)
-                .hover_border(t.accent.alpha(0.65))
-                .radius(t.radius_md)
-                .px(8.0)
+                .fill(rune::Color::TRANSPARENT)
+                .hover_fill(t.hover_surface)
+                .radius(t.radius_sm)
+                .px(10.0)
                 .py(8.0)
                 .cursor(Cursor::Pointer)
                 .role("button")
@@ -117,7 +119,7 @@ pub fn view_history(s: &PgnativeApp, k: &Kit) -> El {
                         .spans(spans)
                         .wrap(),
                 );
-            list = list.child(card);
+            list = list.child(item);
         }
         list
     };

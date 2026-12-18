@@ -146,11 +146,11 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let t = crate::ui::theme::Theme::for_kit(k);
     let show_close = s.tab_order.len() > 1;
 
-    // Sleek flush tab strip
+    // Clean 36pt tab strip with flush active tab and subtle 2pt bottom accent indicator
     let mut tab_bar = row()
         .key("editor-tabs")
         .w_full()
-        .h(34.0)
+        .h(36.0)
         .fill(t.panel)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .center_y();
@@ -162,7 +162,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         let mut tab_el = row()
             .key(format!("tab-btn-{tab_id}"))
             .h_full()
-            .px(12.0)
+            .px(14.0)
             .gap(8.0)
             .center_y()
             .fill(if active {
@@ -173,7 +173,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
             .hover_fill(if active { t.input } else { t.hover_surface })
             .border_sides(
                 if active {
-                    [2.0, 0.0, 0.0, 0.0]
+                    [0.0, 0.0, 2.0, 0.0]
                 } else {
                     [0.0; 4]
                 },
@@ -190,7 +190,7 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
             })
             .child(
                 text(tab_id.as_str())
-                    .font(TextStyle::new(12.0, if active { 600.0 } else { 400.0 }).lh(16.0))
+                    .font(TextStyle::new(12.0, if active { 500.0 } else { 400.0 }).lh(16.0))
                     .color(if active {
                         t.text_primary
                     } else {
@@ -269,23 +269,22 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     let highlights = Highlighter::builtin().highlight(Some("sql"), &tab.edit.text);
     let spans = t.syntax_theme().spans(&highlights, 0);
 
-    // Line-number gutter aligned with TextAreaMetrics { padding: 10.0, lh: 20.0 }
+    // Line-number gutter aligned with TextAreaMetrics { padding: 10.0, lh: 21.0 }
     let actual_lines = tab.edit.text.bytes().filter(|&b| b == b'\n').count() + 1;
     let gutter_lines = actual_lines.clamp(7, 9);
     let mut gutter = col()
         .key("editor-line-gutter")
         .w(36.0)
         .py(10.0)
-        .pr(8.0)
+        .pr(12.0)
         .pl(4.0)
-        .fill(t.panel)
-        .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
+        .fill(t.input)
         .a11y_hidden();
 
     for line_no in 1..=gutter_lines {
         gutter = gutter.child(
             text(line_no.to_string())
-                .font(TextStyle::new(12.0, 400.0).mono().lh(20.0))
+                .font(TextStyle::new(12.0, 400.0).mono().lh(21.0))
                 .color(t.text_faint)
                 .align(Align::End)
                 .w_full(),
@@ -344,15 +343,14 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
         );
     }
 
-    // Integrated Editor Action Strip
+    // Integrated Editor Action Strip (40pt, flush with editor well)
     let is_running = s.active_query.is_some();
     let run_btn = Button::new("Run")
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Regular)
         .icon(&icons::PLAY)
         .skin(t.primary_button_skin(k))
         .disabled(s.active_connection.is_none())
         .shortcut("Ctrl+Enter")
-        .show_shortcut()
         .on_press(|app: &mut PgnativeApp| app.execute_active_tab())
         .build(k);
 
@@ -376,44 +374,31 @@ pub fn view_editor(s: &PgnativeApp, k: &Kit, _layer: &mut Vec<El>) -> El {
     };
 
     let (ln, col_pos) = caret_line_col(&tab.edit.text, tab.edit.focus);
-    let caret_readout = format!("Ln {ln}, Col {col_pos}");
+    let meta_text = if is_running {
+        format!("Running · Ln {ln}, Col {col_pos}")
+    } else if s.active_connection.is_none() {
+        format!("Not connected · Ln {ln}, Col {col_pos}")
+    } else {
+        format!("Ctrl+Enter · Ln {ln}, Col {col_pos}")
+    };
 
-    let mut action_bar = row()
+    let action_bar = row()
         .key("editor-action-bar")
         .w_full()
-        .h(38.0)
+        .h(40.0)
         .px(12.0)
         .gap(8.0)
         .center_y()
-        .fill(t.panel)
+        .fill(t.input)
         .border_sides([1.0, 0.0, 1.0, 0.0], t.border)
         .child(run_btn)
         .child(cancel_btn)
-        .child(spacer());
-
-    if is_running {
-        action_bar = action_bar
-            .child(
-                text("Running query...")
-                    .font(TextStyle::new(11.5, 500.0).lh(16.0))
-                    .color(t.accent),
-            )
-            .child(rune::el().w(1.0).h(12.0).fill(t.border).a11y_hidden());
-    } else if s.active_connection.is_none() {
-        action_bar = action_bar
-            .child(
-                text("Not connected")
-                    .font(TextStyle::new(11.5, 400.0).lh(16.0))
-                    .color(t.text_faint),
-            )
-            .child(rune::el().w(1.0).h(12.0).fill(t.border).a11y_hidden());
-    }
-
-    action_bar = action_bar.child(
-        text(caret_readout)
-            .font(TextStyle::new(11.5, 400.0).mono().lh(16.0))
-            .color(t.text_faint),
-    );
+        .child(spacer())
+        .child(
+            text(meta_text)
+                .font(TextStyle::new(11.5, 400.0).mono().lh(16.0))
+                .color(if is_running { t.accent } else { t.text_faint }),
+        );
 
     editor_col.child(action_bar)
 }
@@ -444,35 +429,35 @@ fn build_completion_popup(
     let mut box_el = col()
         .key("completion-popup")
         .w_full()
-        .max_w(380.0)
+        .max_w(360.0)
         .fill(t.elevated)
         .border(1.0, t.border)
         .radius(t.radius_md)
-        .shadow(8.0, 24.0, t.shadow)
-        .px(6.0)
-        .py(6.0)
-        .gap(2.0)
+        .shadow(6.0, 20.0, t.shadow)
+        .px(4.0)
+        .py(4.0)
+        .gap(1.0)
         .role("listbox")
         .label("SQL completions");
 
     for (idx, item) in completions.iter().take(8).enumerate() {
-        let (kind_chip, kind_label, kind_color) = match item.kind {
-            CompletionKind::Column => ("Col", "Column", t.accent),
-            CompletionKind::Table => ("Tbl", "Table", t.badge_table),
-            CompletionKind::Schema => ("Sch", "Schema", t.badge_mview),
-            CompletionKind::Function => ("Fn", "Function", t.text_secondary),
+        let kind_label = match item.kind {
+            CompletionKind::Column => "column",
+            CompletionKind::Table => "table",
+            CompletionKind::Schema => "schema",
+            CompletionKind::Function => "function",
         };
         let insert_text = item.insert_text.clone();
         let tab_for_pick = tab_id.clone();
         let item_row = row()
             .key(format!("completion-item-{idx}"))
             .w_full()
+            .h(28.0)
             .px(8.0)
-            .py(4.0)
             .radius(t.radius_sm)
             .center_y()
             .fill(if idx == 0 {
-                t.accent_dim
+                t.hover_surface
             } else {
                 rune::Color::TRANSPARENT
             })
@@ -492,16 +477,9 @@ fn build_completion_popup(
             )
             .child(spacer())
             .child(
-                row()
-                    .px(6.0)
-                    .py(1.0)
-                    .radius(3.0)
-                    .fill(kind_color.alpha(0.14))
-                    .child(
-                        text(kind_chip)
-                            .font(TextStyle::new(10.5, 600.0).mono().lh(14.0))
-                            .color(kind_color),
-                    ),
+                text(kind_label)
+                    .font(TextStyle::new(11.0, 400.0).lh(15.0))
+                    .color(t.text_faint),
             );
         box_el = box_el.child(item_row);
     }

@@ -102,3 +102,24 @@ pub static ARROW_UP_RIGHT: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M5 11L11 5M6.25 5H11V9.75" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+/// Minimal 2x2 grid outline for database tables.
+pub static TABLE: Icon = Icon {
+    name: "table",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="3" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 6.75H13.5M7.25 6.75V13" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+
+/// Layered diamond outline for views and materialized views.
+pub static VIEW: Icon = Icon {
+    name: "view",
+    view: 16.0,
+    body: r#"<path d="M8 2.75L13.25 5.75L8 8.75L2.75 5.75L8 2.75Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M2.75 9.25L8 12.25L13.25 9.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Minimal key glyph for primary key columns.
+pub static KEY: Icon = Icon {
+    name: "key",
+    view: 16.0,
+    body: r#"<circle cx="5.75" cy="8" r="2.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8.25 8H13.25M11.5 8V10M13.25 8V9.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
