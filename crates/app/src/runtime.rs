@@ -34,7 +34,6 @@ async fn send_reliable(tx: &crossbeam_channel::Sender<AppEvent>, mut ev: AppEven
 }
 
 struct QueryEntry {
-    id: QueryId,
     connection: ConnectionId,
     cancel: tokio_postgres::CancelToken,
     ssl_mode: SslMode,
@@ -80,6 +79,7 @@ fn teardown_connection(
     }
 }
 
+/// Spawn the background Tokio runtime that processes [`AppCommand`]s and emits [`AppEvent`]s.
 pub fn spawn_runtime(
     cmd_rx: crossbeam_channel::Receiver<AppCommand>,
     event_tx: crossbeam_channel::Sender<AppEvent>,
@@ -321,7 +321,6 @@ pub fn spawn_runtime(
                     queries.lock().insert(
                         qid,
                         QueryEntry {
-                            id: qid,
                             connection,
                             cancel,
                             ssl_mode,

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/app",
+    "crates/cli",
     "crates/db",
     "crates/results",
     "crates/schema",
@@ -36,7 +37,6 @@ tokio-postgres-rustls = "0.14.0"
 rustls = { version = "0.23.43", default-features = false, features = ["ring", "logging", "tls12"] }
 webpki-roots = "1.0.4"
 postgres-types = { version = "0.2.14", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
-postgres-protocol = "0.6.12"
 bigdecimal = "0.4.10"
 
 # --- Local storage ---
@@ -56,13 +56,11 @@ chrono = { version = "0.4.45", default-features = false, features = ["serde", "c
 uuid = { version = "1.26.0", features = ["v4", "serde"] }
 smol_str = "0.3.6"
 bytes = "1.12.1"
-arcstr = "1.2.0"
 
 # --- Concurrency ---
 crossbeam-channel = "0.5.16"
 parking_lot = "0.12.5"
 arc-swap = "1.7.1"
-async-trait = "0.1.88"
 
 # --- Errors / logging ---
 thiserror = "2.0.20"
@@ -73,12 +71,15 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 # --- Export ---
 csv = "1.4"
 
+# --- CLI ---
+clap = { version = "4", features = ["derive", "env"] }
+
 # --- Testing ---
 testcontainers = "0.28.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
-missing_docs = { level = "warn", priority = -1 }
+missing_docs = "allow"
 unused = { level = "warn", priority = -1 }
 
 [workspace.lints.clippy]

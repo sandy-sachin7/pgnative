@@ -86,9 +86,39 @@ Rune UI (app::ui) -> commands -> Tokio runtime -> PostgreSQL
                         ^ events (bounded channels, UI never blocks)
 ```
 
-Crates: `app` (UI + runtime), `db` (connection, introspection), `results` (value, stream, store, viewport, portal, table_browser, edit, export), `schema` (model, cache, completion), `storage` (connections, history, editor_state, preferences, keychain).
+Crates: `app` (UI + runtime), `cli` (headless `pgnative` CLI), `db` (connection, introspection), `results` (value, stream, store, viewport, portal, table_browser, edit, export), `schema` (model, cache, completion), `storage` (connections, history, editor_state, preferences, keychain).
 
 Product rules live in `AGENTS.md`; design decisions in `docs/decisions/`.
+
+## CLI (for agents & scripts)
+
+`pgnative` is a standalone, zero-GUI CLI binary built on the same PostgreSQL, schema, results, and local SQLite/keychain crates as the desktop app.
+
+```sh
+cargo install --path crates/cli
+```
+
+It outputs structured JSON (`{"ok": true, ...}` on stdout, sanitized `{"ok": false, "error": ...}` on stderr) automatically when piped or with `--json`, and aligned tables on a TTY. Passwords are read from the OS keychain or `--password-env <VAR>` (never `--password` on argv).
+
+```sh
+# Saved connections (shared with the desktop app)
+pgnative connections add --name local --host localhost --db mydb --user postgres --password-env PGPASSWORD
+pgnative connections list --json
+pgnative connections test -c local
+
+# Schema introspection
+pgnative schema list -c local --schema public --kind table --json
+pgnative schema describe public.users -c local --json
+pgnative schema functions -c local --schema public --json
+
+# Bounded, timeout-safe, read-only SQL queries (cancels via real PG CancelRequest)
+pgnative query -c local --read-only --max-rows 200 --timeout-ms 10000 --json "SELECT * FROM users"
+pgnative table preview public.users -c local --limit 25 --json
+
+# Local query history & exports
+pgnative history search users --limit 20 --json
+pgnative export -c local --read-only --out /tmp/users.csv --format csv "SELECT * FROM users"
+```
 
 ## Tests
 

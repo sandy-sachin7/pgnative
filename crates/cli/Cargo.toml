@@ -1,0 +1,33 @@
+[package]
+name = "pgnative-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Lightweight, agent-friendly PostgreSQL CLI for pgNative"
+
+[[bin]]
+name = "pgnative"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+directories.workspace = true
+pgnative-db = { path = "../db" }
+pgnative-results = { path = "../results" }
+pgnative-schema = { path = "../schema" }
+pgnative-storage = { path = "../storage" }
+rusqlite.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+uuid.workspace = true

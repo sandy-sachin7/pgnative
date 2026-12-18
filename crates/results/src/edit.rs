@@ -223,7 +223,7 @@ mod tests {
     use super::*;
     use pgnative_schema::model::column::Column;
     use pgnative_schema::model::relation::{PrimaryKey, Relation};
-    use pgnative_schema::model::types::{Id, Nullability, Oid, RelationKind, TypeId, ValueSource};
+    use pgnative_schema::model::types::{Id, Nullability, Oid, RelationKind, ValueSource};
     fn rel_with_pk() -> Relation {
         let col = Column {
             id: Id(0),

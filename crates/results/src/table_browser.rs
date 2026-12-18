@@ -154,7 +154,7 @@ mod tests {
     use pgnative_schema::model::column::Column;
     use pgnative_schema::model::relation::{PrimaryKey, Relation};
     use pgnative_schema::model::types::{ColumnId, Id, Oid, RelationKind};
-    use pgnative_schema::model::types::{Nullability, TypeId, ValueSource};
+    use pgnative_schema::model::types::{Nullability, ValueSource};
 
     fn make_rel_with_pk(name: &str, pk_cols: Vec<(&str, ColumnId)>) -> Relation {
         let columns: Vec<Column> = pk_cols

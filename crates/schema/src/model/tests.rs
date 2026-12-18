@@ -4,9 +4,7 @@ use crate::model::build::Builder;
 use crate::model::column::Column;
 use crate::model::relation::{Function, PrimaryKey, Relation};
 use crate::model::schema::Schema;
-use crate::model::types::{
-    Editability, Id, Nullability, Oid, RelationKind, SchemaId, TypeId, ValueSource,
-};
+use crate::model::types::{Editability, Id, Nullability, Oid, RelationKind, ValueSource};
 
 fn sample_model() -> crate::model::index::SchemaModel {
     let mut b = Builder::new();

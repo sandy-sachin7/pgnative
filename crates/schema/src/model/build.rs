@@ -3,7 +3,7 @@
 use crate::model::index::SchemaModel;
 use crate::model::relation::{Function, PrimaryKey, Relation};
 use crate::model::schema::Schema;
-use crate::model::types::{FunctionId, Oid, RelationId, SchemaId, TypeId};
+use crate::model::types::{FunctionId, RelationId, SchemaId, TypeId};
 
 /// Result of building a model, allowing incremental population.
 #[derive(Debug, Default)]

@@ -193,18 +193,21 @@ pub fn sanitize_url(raw: &str) -> String {
         return url.to_string();
     }
     // Fallback: replace sensitive key=... substrings (case-insensitive).
-    // Loop per key to handle multiple occurrences (e.g. query string with repeated password params).
+    // Advance cursor past each replacement so `key=***` is never re-matched.
     let mut out = raw.to_string();
     for key in ["password=", "passwd=", "pwd=", "secret=", "token="] {
-        loop {
-            let low = out.to_ascii_lowercase();
-            let Some(idx) = low.find(key) else { break };
-            let start = idx + key.len();
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let low = out[cursor..].to_ascii_lowercase();
+            let Some(rel_idx) = low.find(key) else { break };
+            let start = cursor + rel_idx + key.len();
             if let Some(end) = out[start..].find(['&', ' ']) {
                 out.replace_range(start..start + end, "***");
+                cursor = start + 3;
             } else {
                 out.truncate(start);
                 out.push_str("***");
+                break;
             }
         }
     }
@@ -372,13 +375,11 @@ impl ConnectionState {
         let tx = tx_state_from_ready_for_query(status);
         let health = health_for_tx(tx);
         match self {
-            Self::Executing { id, query_id, .. } | Self::Cancelling { id, query_id, .. } => {
-                Self::Connected {
-                    id: *id,
-                    tx,
-                    health,
-                }
-            }
+            Self::Executing { id, .. } | Self::Cancelling { id, .. } => Self::Connected {
+                id: *id,
+                tx,
+                health,
+            },
             Self::Connected { id, .. } => Self::Connected {
                 id: *id,
                 tx,
