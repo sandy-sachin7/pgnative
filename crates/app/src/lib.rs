@@ -1050,6 +1050,20 @@ impl PgnativeApp {
         self.controller.send_command(AppCommand::Disconnect { id });
     }
 
+    /// Sequential 1-based display label for the tab at `index` in `tab_order`.
+    #[must_use]
+    pub fn tab_display_label(index: usize) -> String {
+        format!("tab-{}", index + 1)
+    }
+
+    /// Sequential 1-based display labels for all open tabs in `tab_order`.
+    #[must_use]
+    pub fn tab_display_labels(&self) -> Vec<String> {
+        (0..self.tab_order.len())
+            .map(Self::tab_display_label)
+            .collect()
+    }
+
     /// Create and focus a new SQL editor tab.
     pub fn create_new_tab(&mut self) {
         let mut next_num = self.next_tab_number;
@@ -1326,8 +1340,9 @@ impl PgnativeApp {
             .border(1.0, t.glass_rim)
             .shadow(2.0, 10.0, t.card_shadow);
 
-        for tab_id in &self.tab_order {
+        for (idx, tab_id) in self.tab_order.iter().enumerate() {
             let active = self.active_tab.as_deref() == Some(tab_id.as_str());
+            let display_label = Self::tab_display_label(idx);
             let id_for_click = tab_id.clone();
 
             let mut tab_pill = row()
@@ -1347,7 +1362,7 @@ impl PgnativeApp {
                 .cursor(Cursor::Pointer)
                 .role("tab")
                 .a11y_selected(active)
-                .label(format!("SQL tab {tab_id}"))
+                .label(format!("SQL tab {display_label}"))
                 .hit()
                 .on_press(move |app: &mut Self| {
                     if app.editor_tabs.contains_key(&id_for_click) {
@@ -1372,7 +1387,7 @@ impl PgnativeApp {
             }
 
             tab_pill = tab_pill.child(
-                text(tab_id.as_str())
+                text(display_label.as_str())
                     .font(TextStyle::new(12.0, if active { 600.0 } else { 500.0 }).lh(16.0))
                     .color(if active {
                         t.text_primary
@@ -1394,7 +1409,7 @@ impl PgnativeApp {
                         .press_motion(SPRING_PRESS_DOWN, SPRING_PRESS_UP)
                         .cursor(Cursor::Pointer)
                         .role("button")
-                        .label(format!("Close {tab_id}"))
+                        .label(format!("Close {display_label}"))
                         .hit()
                         .on_press(move |app: &mut Self| {
                             app.close_tab(&id_for_close);
@@ -2579,27 +2594,53 @@ mod tests {
     fn tab_numbering_is_monotonic_across_add_and_close() {
         let mut app = PgnativeApp::new();
         assert_eq!(app.tab_order, vec!["tab-1"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1"]);
         assert_eq!(app.active_tab.as_deref(), Some("tab-1"));
+        app.editor_tabs
+            .get_mut("tab-1")
+            .unwrap()
+            .set_content("SELECT 1;");
 
         app.create_new_tab();
+        app.editor_tabs
+            .get_mut("tab-2")
+            .unwrap()
+            .set_content("SELECT 2;");
         app.create_new_tab();
+        app.editor_tabs
+            .get_mut("tab-3")
+            .unwrap()
+            .set_content("SELECT 3;");
         assert_eq!(app.tab_order, vec!["tab-1", "tab-2", "tab-3"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1", "tab-2", "tab-3"]);
         assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
 
-        app.close_tab("tab-1");
+        // Deleting the middle tab renumbers display labels while preserving internal IDs and SQL.
         app.close_tab("tab-2");
-        assert_eq!(app.tab_order, vec!["tab-3"]);
+        assert_eq!(app.tab_order, vec!["tab-1", "tab-3"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1", "tab-2"]);
         assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
+        assert_eq!(app.editor_tabs[&app.tab_order[0]].content, "SELECT 1;");
+        assert_eq!(app.editor_tabs[&app.tab_order[1]].content, "SELECT 3;");
+
+        // Deleting the first tab renumbers the remaining tab to display as tab-1.
+        app.close_tab("tab-1");
+        assert_eq!(app.tab_order, vec!["tab-3"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
+        assert_eq!(app.editor_tabs[&app.tab_order[0]].content, "SELECT 3;");
 
         // Closing the last remaining tab is a no-op.
         app.close_tab("tab-3");
         assert_eq!(app.tab_order, vec!["tab-3"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1"]);
         assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
         assert!(app.editor_tabs.contains_key("tab-3"));
 
         // Adding a tab after closing earlier tabs allocates tab-4, never reusing tab-2.
         app.create_new_tab();
         assert_eq!(app.tab_order, vec!["tab-3", "tab-4"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1", "tab-2"]);
         assert_eq!(app.active_tab.as_deref(), Some("tab-4"));
         assert_eq!(app.ui_state.active_tab.as_deref(), Some("tab-4"));
 
@@ -2607,11 +2648,13 @@ mod tests {
         // and the next created tab still increments monotonically to tab-5.
         app.close_tab("tab-4");
         assert_eq!(app.tab_order, vec!["tab-3"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1"]);
         assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
         assert_eq!(app.ui_state.active_tab.as_deref(), Some("tab-3"));
 
         app.create_new_tab();
         assert_eq!(app.tab_order, vec!["tab-3", "tab-5"]);
+        assert_eq!(app.tab_display_labels(), vec!["tab-1", "tab-2"]);
         assert_eq!(app.active_tab.as_deref(), Some("tab-5"));
         assert_eq!(app.ui_state.active_tab.as_deref(), Some("tab-5"));
     }
