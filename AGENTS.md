@@ -115,8 +115,8 @@ Do not build the UI as a web application embedded in a desktop shell.
 The intended stack is:
 
 - Rust
-- `eframe`
-- `egui`
+- `rune`
+- `rune-kit`
 - Tokio-based async execution
 - PostgreSQL client libraries
 - SQLite for local application state
@@ -232,7 +232,7 @@ The intended high-level architecture is:
 ┌─────────────────────────────────────────────────────────────┐
 │                         pgNative                            │
 │                                                             │
-│  ┌──────────────────── UI / egui ─────────────────────────┐ │
+│  ┌──────────────────── UI / Rune ─────────────────────────┐ │
 │  │ Explorer │ Editor │ Results │ Connections │ History    │ │
 │  └─────────────────────────┬──────────────────────────────┘ │
 │                            │                                 │
@@ -256,7 +256,7 @@ The intended high-level architecture is:
 │                                                             │
 │  ┌────────────────────────────────────────────────────────┐ │
 │  │                     Result Engine                      │ │
-│  │ stream → bounded storage → viewport → egui rendering  │ │
+│  │ stream → bounded storage → viewport → Rune rendering  │ │
 │  └────────────────────────────────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -351,11 +351,11 @@ Do not write hundreds of lines of bespoke infrastructure merely to avoid a small
 
 ---
 
-# 8. Async / egui Boundary
+# 8. Async / Rune Boundary
 
 This is a critical architectural seam.
 
-`egui` rendering is synchronous and frame-driven.
+`rune` rendering is synchronous and frame-driven, woken on demand via `Waker` when background events arrive.
 
 Database/network work must not run directly inside the UI frame.
 
@@ -637,7 +637,7 @@ Bounded Result Store
 Viewport
     │
     ▼
-Virtualized egui grid
+Virtualized Rune grid
 ```
 
 ## Requirements
@@ -651,7 +651,7 @@ Virtualized egui grid
 - handling of large text/JSON values;
 - no full result materialization merely for display.
 
-The result engine must be independent from egui as much as practical.
+The result engine must be independent from Rune as much as practical.
 
 ---
 
@@ -716,7 +716,7 @@ Do not treat both workloads as the same subsystem.
 
 The renderer should only create widgets for visible cells/rows plus a small overscan window.
 
-Never create an egui widget for every row in a 500k-row result.
+Never create a Rune element for every row in a 500k-row result.
 
 Avoid allocating large temporary structures every frame.
 

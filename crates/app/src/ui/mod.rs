@@ -1,9 +1,9 @@
-//! egui view layer: pure rendering over application state.
+//! Rune view layer: pure rendering over application state.
 //!
 //! These modules never run SQL or block on I/O; they emit commands and read
 //! snapshots owned by the application layer.
 
-/// Connection form and saved-connection picker.
+/// Connection form and saved-connection controls.
 pub mod connections;
 /// SQL editor tabs and completion popup.
 pub mod editor;
@@ -15,5 +15,5 @@ pub mod history_panel;
 pub mod layout;
 /// Virtualized results grid.
 pub mod results;
-/// Visual theme (light/dark).
+/// Visual theme (light/dark) and `rune-kit` token bridge.
 pub mod theme;

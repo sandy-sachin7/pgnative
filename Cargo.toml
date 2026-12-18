@@ -12,7 +12,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.99"
 license = "Apache-2.0"
 repository = "https://github.com/sandy-sachin7/pgnative"
 authors = ["Sandy Sachin"]
@@ -23,9 +23,8 @@ strip = true
 
 [workspace.dependencies]
 # --- UI ---
-eframe = { version = "0.36.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
-egui = { version = "0.36.1", default-features = false, features = ["default_fonts"] }
-egui_extras = { version = "0.36.1", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7fca48d6336c57deee185f34d11bdedbe36d8d48" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7fca48d6336c57deee185f34d11bdedbe36d8d48", default-features = false, features = ["syntax", "table", "shell-layout"] }
 
 # --- Async runtime ---
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }

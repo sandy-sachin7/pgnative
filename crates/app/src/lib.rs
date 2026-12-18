@@ -1,16 +1,11 @@
-//! Application orchestration — Command/Event, state machines, tx badge.
-//! Implements AGENTS.md §8, §24, §27-29, §30, §54 per plan D1/D2 + Track D.
-//!
-//! Track D adds:
-//! - `eframe::App` integration (`PgnativeApp`) wiring `ui::*` + `results::*`
-//!   + `schema/completion` into a single render loop per §29/§30.
-//! - SQLite file resolution + **versioned migrations** for connections/history/
-//!   editor_state/preferences per §27/§62.
-//! - OS keychain password resolution via `pgnative-storage-keychain` per §24.
+//! Application orchestration: Command/Event channels, state machines, local SQLite
+//! migrations, OS keychain helpers, and the Rune desktop UI (`PgnativeApp`).
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::RwLock;
@@ -18,83 +13,130 @@ use pgnative_db::connection::{
     parse_connection_url, ssl_mode_from_str, ConnectionConfig, ConnectionId, ConnectionState,
     QueryId, TxState,
 };
+use pgnative_results::store::{ResultStore, StoreConfig};
+use pgnative_results::value::{CellValue, Row};
+use pgnative_results::viewport::ViewportState;
+use pgnative_schema::completion::CompletionEngine;
 use pgnative_schema::model::SchemaModel;
+use rune::{
+    col, el, row, spacer, text, App, AppSpec, Color, ColorScheme, Cx, El, Key, KeyEvent, TextEdit,
+    TextStyle, Tx, Waker,
+};
+use rune_kit::{root, Button, ButtonVariant, ControlSize, Dialog};
 use secrecy::SecretString;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
-// Commands / Events (unchanged API — extended with storage/keyring handling)
+// Commands / Events
 // ---------------------------------------------------------------------------
 
-/// UI → App commands (§29).
+/// UI to App commands.
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    /// Connect using a saved connection id from SQLite + OS keychain.
     Connect {
+        /// Saved connection id.
         id: ConnectionId,
     },
-    /// Direct connect with explicit config — test + programmatic path that
-    /// bypasses SQLite/keychain (used by integration C gate).
+    /// Direct connect with explicit config (bypasses SQLite lookup).
     ConnectDirect {
+        /// Connection configuration.
         config: ConnectionConfig,
+        /// Optional ephemeral password.
         password: Option<SecretString>,
     },
+    /// Disconnect an active connection.
     Disconnect {
+        /// Active connection id.
         id: ConnectionId,
     },
-    /// Resolve an open transaction, then disconnect (§22).
+    /// Resolve an open transaction, then disconnect.
+    ///
     /// Sent from the disconnect-decision dialog: `commit` runs `COMMIT`,
-    /// otherwise `ROLLBACK`. Both clear the tracked tx state; a failed
-    /// `COMMIT` keeps the session alive so the user can retry.
+    /// otherwise `ROLLBACK`. A failed `COMMIT` keeps the session alive so the
+    /// user can retry.
     ResolveTransaction {
+        /// Active connection id.
         id: ConnectionId,
+        /// True to commit before disconnecting, false to roll back.
         commit: bool,
     },
+    /// Execute SQL from an editor tab against a connection.
     Execute {
+        /// Source editor tab id.
         tab: String,
+        /// SQL query string.
         sql: String,
+        /// Target connection id.
         connection: ConnectionId,
     },
+    /// Cancel an in-flight query.
     Cancel {
+        /// Running query id.
         query_id: QueryId,
     },
+    /// Re-introspect database schema metadata.
     RefreshSchema {
+        /// Target connection id.
         connection: ConnectionId,
     },
+    /// Search local FTS query history (empty string returns recents).
     HistorySearch {
+        /// Search query text.
         query: String,
     },
+    /// Export buffered query rows to a file.
     Export {
+        /// Source query id.
         query_id: QueryId,
+        /// Output format.
         format: ExportFormat,
     },
 }
 
+/// Supported result export formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
+    /// Comma-separated values.
     Csv,
+    /// JSON array of objects.
     Json,
+    /// SQL `INSERT` statements.
     SqlInsert,
 }
 
-/// App → UI events (§8 typed events, bounded).
+/// App to UI events (bounded channel).
 #[derive(Debug, Clone)]
 pub enum AppEvent {
+    /// A connection transitioned to a new state.
     ConnectionStateChanged {
+        /// Connection id.
         id: ConnectionId,
+        /// Human-readable state name (`connected`, `disconnected`, etc.).
         state: String,
     },
+    /// Incremental row count update for a streaming query.
     QueryProgress {
+        /// Query id.
         query_id: QueryId,
+        /// Total rows received so far.
         rows: u64,
     },
+    /// A query reached a terminal state.
     QueryFinished {
+        /// Query id.
         query_id: QueryId,
+        /// True if completed without error.
         success: bool,
     },
+    /// Fresh schema snapshot arrived for a connection.
     SchemaUpdated {
+        /// Connection id.
         connection: ConnectionId,
+        /// Immutable schema snapshot.
         model: Arc<SchemaModel>,
     },
+    /// Export finished writing rows to disk.
     ExportProgress {
         /// Query whose buffered rows were written.
         query_id: QueryId,
@@ -103,80 +145,94 @@ pub enum AppEvent {
         /// Destination file path.
         path: String,
     },
+    /// Operational error from the async runtime.
     Error {
+        /// Operation name (`connect`, `execute`, `query`, `export`, etc.).
         op: String,
+        /// User-facing error message.
         message: String,
     },
+    /// Disconnecting requires user choice on an open transaction.
     DisconnectRequiresDecision {
+        /// Connection id with an active transaction.
         id: ConnectionId,
     },
+    /// Persisted UI preferences loaded from SQLite.
     PreferencesRestored {
+        /// Restored layout state.
         ui_state: crate::ui::layout::UiState,
     },
+    /// Matching query history entries.
     HistoryResults {
+        /// Matching SQL strings ordered by recency/rank.
         results: Vec<String>,
     },
 }
 
-/// Domain state — AppState (§54), separate from UiState.
-///
-/// NOTE: `schema` duplicates `pgnative_schema::cache::SchemaCache` state.
-/// `SchemaCache` is the canonical TTL/epoch store (hot, epoch increments on
-/// every `set_ready*`). `AppState::schema` is kept in sync via
-/// `SchemaUpdated` events and should eventually be replaced by a shared
-/// `SchemaCache` instance to avoid divergence.
+/// Domain state separate from [`ui::layout::UiState`].
 #[derive(Debug, Default)]
 pub struct AppState {
+    /// Active connections keyed by id.
     pub connections: HashMap<ConnectionId, ConnectionState>,
+    /// Active query SQL text keyed by query id.
     pub queries: HashMap<QueryId, String>,
-    /// Derived from `connections` (`ConnectionState::tx()` is canonical); kept for
-    /// fast `disconnect_requires_decision` check and updated via `set_tx` / poll_events.
+    /// Tracked transaction states for fast disconnect checks.
     pub tx: HashMap<ConnectionId, TxState>,
+    /// Latest introspected schema snapshot.
     pub schema: RwLock<Option<Arc<SchemaModel>>>,
 }
 
 impl AppState {
+    /// Create empty domain state.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Record the current transaction state for `id`.
     pub fn set_tx(&mut self, id: ConnectionId, tx: TxState) {
         self.tx.insert(id, tx);
     }
 
+    /// Return the current transaction state for `id` (defaults to `Idle`).
     #[must_use]
     pub fn tx_state(&self, id: ConnectionId) -> TxState {
         self.tx.get(&id).copied().unwrap_or(TxState::Idle)
     }
 
+    /// Replace the cached schema snapshot.
     pub fn set_schema(&self, model: SchemaModel) {
         *self.schema.write() = Some(Arc::new(model));
     }
 
-    /// Check disconnect with active tx → requires explicit decision (§22).
+    /// Return true when disconnecting `id` requires an explicit commit/rollback choice.
     #[must_use]
     pub fn disconnect_requires_decision(&self, id: ConnectionId) -> bool {
         self.tx_state(id).is_active()
     }
 }
 
+/// Async Tokio command runtime.
 pub mod runtime;
-/// egui view layer (pure rendering, no SQL/I/O).
+/// Rune view layer (pure rendering, no SQL/I/O).
 pub mod ui;
 
-/// Controller — owns channels + optional Tokio JoinSet drain.
-///
-/// Channels are bounded (256) per §8 back-pressure contract.
+/// Bounded command/event channel bundle shared between UI and runtime.
 pub struct AppController {
+    /// Command sender (UI -> runtime).
     pub cmd_tx: Sender<AppCommand>,
+    /// Command receiver (consumed by runtime).
     pub cmd_rx: Receiver<AppCommand>,
+    /// Event sender (runtime -> UI).
     pub event_tx: Sender<AppEvent>,
+    /// Event receiver (drained by UI).
     pub event_rx: Receiver<AppEvent>,
+    /// Shared domain state.
     pub state: Arc<RwLock<AppState>>,
 }
 
 impl AppController {
+    /// Create a controller with bounded (256) command and event channels.
     #[must_use]
     pub fn new() -> Self {
         let (cmd_tx, cmd_rx) = crossbeam_channel::bounded(256);
@@ -190,15 +246,15 @@ impl AppController {
         }
     }
 
+    /// Enqueue a command without blocking the UI thread.
     pub fn send_command(&self, cmd: AppCommand) {
-        // §30: never block UI thread; bounded 256.
-        // NOTE: after PgnativeApp::new swaps cmd_rx with a dummy receiver,
-        // self.cmd_rx is not paired with cmd_tx — do not try to drain it.
         if let Err(crossbeam_channel::TrySendError::Full(_)) = self.cmd_tx.try_send(cmd) {
-            tracing::warn!("cmd channel full — dropping command");
+            tracing::warn!("cmd channel full: dropping command");
         }
     }
 
+    /// Drain all pending events without blocking.
+    #[must_use]
     pub fn drain_events(&self) -> Vec<AppEvent> {
         let mut out = vec![];
         while let Ok(ev) = self.event_rx.try_recv() {
@@ -207,13 +263,14 @@ impl AppController {
         out
     }
 
-    /// Non-blocking try_recv for eframe poll.
+    /// Non-blocking receive of the next command.
+    #[must_use]
     pub fn try_recv_command(&self) -> Option<AppCommand> {
         self.cmd_rx.try_recv().ok()
     }
 
+    /// Emit an event without blocking.
     pub fn emit(&self, ev: AppEvent) {
-        // Non-blocking; drop if UI not draining fast enough
         let _ = self.event_tx.try_send(ev);
     }
 }
@@ -225,21 +282,19 @@ impl Default for AppController {
 }
 
 // ---------------------------------------------------------------------------
-// Storage: SQLite path + versioned migrations (§27, §62)
+// Storage: SQLite path + versioned migrations
 // ---------------------------------------------------------------------------
 
-/// Current app DB schema version — bump on each breaking change to
-/// local storage. See `migrate()` for history.
+/// Current app DB schema version.
 pub const APP_DB_VERSION: i32 = 2;
 
 /// Resolve platform-appropriate app DB path via `directories`.
 ///
-/// On failure falls back to temp dir so tests/CI never panic.
+/// Falls back to temp dir on failure so tests and CI never panic.
 #[must_use]
 pub fn app_db_path() -> PathBuf {
     if let Some(proj) = directories::ProjectDirs::from("com", "pgnative", "pgnative") {
         let dir = proj.data_dir().to_path_buf();
-        // Ensure parent exists eagerly so callers can open directly.
         let _ = std::fs::create_dir_all(&dir);
         dir.join("pgnative.db")
     } else {
@@ -249,8 +304,9 @@ pub fn app_db_path() -> PathBuf {
 
 /// Open (or create) the app SQLite DB and run versioned migrations.
 ///
-/// Idempotent and safe to call on every startup. Uses `PRAGMA user_version`
-/// as the schema version marker (canonical SQLite pattern).
+/// # Errors
+///
+/// Returns any SQLite open or migration error.
 pub fn open_app_db(path: &std::path::Path) -> Result<rusqlite::Connection, rusqlite::Error> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -260,11 +316,12 @@ pub fn open_app_db(path: &std::path::Path) -> Result<rusqlite::Connection, rusql
     Ok(conn)
 }
 
-/// Run versioned migrations in order until `APP_DB_VERSION`.
+/// Run additive versioned migrations in order until [`APP_DB_VERSION`].
 ///
-/// Each step is additive and never destroys user data per §62.
+/// # Errors
+///
+/// Returns any SQLite error encountered during migration.
 pub fn migrate(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
-    // Cheap pragmas for app-local SQLite.
     conn.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
     )?;
@@ -275,7 +332,6 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
     if version < 1 {
         conn.execute("BEGIN", [])?;
         let res: Result<(), rusqlite::Error> = (|| {
-            // v1: baseline tables from storage crates
             pgnative_storage::connections::init(conn).map_err(|e| match e {
                 pgnative_storage::connections::StoreError::Rusqlite(inner) => inner,
             })?;
@@ -307,8 +363,6 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
     if version < 2 {
         conn.execute("BEGIN", [])?;
         let res: Result<(), rusqlite::Error> = (|| {
-            // v2: add updated_at column to connections if missing (backwards-aware)
-            // and create index on history.connection_id
             let has_updated: bool = conn
                 .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='connections'")
                 .ok()
@@ -317,10 +371,8 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
                         .ok()
                         .flatten()
                 })
-                .map(|sql| sql.contains("updated_at"))
-                .unwrap_or(false);
+                .is_some_and(|sql| sql.contains("updated_at"));
             if !has_updated {
-                // ALTER TABLE is idempotent via try; ignore if column exists
                 let _ = conn.execute(
                     "ALTER TABLE connections ADD COLUMN updated_at INTEGER DEFAULT NULL",
                     [],
@@ -351,15 +403,14 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
 }
 
 // ---------------------------------------------------------------------------
-// Keyring integration (§24) — non-secret in SQLite, secret in OS keychain
+// Keyring integration
 // ---------------------------------------------------------------------------
 
 /// Build a [`ConnectionConfig`] + password from the connection form.
 ///
 /// URL-first: when `form.url` is non-empty it is parsed via
 /// [`parse_connection_url`]; an explicitly typed password overrides the one
-/// embedded in the URL. Otherwise the individual host/port/db/user fields are
-/// used with the typed password. Never logs secrets.
+/// embedded in the URL. Never logs secrets.
 fn build_connection_from_form(
     form: &crate::ui::connections::ConnectionForm,
 ) -> Result<(ConnectionConfig, Option<SecretString>), String> {
@@ -374,7 +425,7 @@ fn build_connection_from_form(
         return Ok((cfg, url_pw));
     }
     if form.dbname.trim().is_empty() {
-        return Err("database is required (or paste a connection URL)".to_string());
+        return Err("Database is required (or paste a connection URL).".to_string());
     }
     let name = if form.name.trim().is_empty() {
         if form.username.trim().is_empty() {
@@ -411,9 +462,7 @@ fn build_connection_from_form(
     ))
 }
 
-/// Persist a connection's non-secret config to SQLite and its password to the
-/// OS keychain (best-effort: keychain failures are logged, never fatal, and
-/// never fall back to plaintext storage per §24).
+/// Persist a connection's non-secret config to SQLite and its password to the OS keychain.
 fn persist_connection(cfg: &ConnectionConfig, password: Option<&SecretString>) {
     let saved = pgnative_storage::connections::SavedConnection {
         id: cfg.id.0.to_string(),
@@ -438,150 +487,150 @@ fn persist_connection(cfg: &ConnectionConfig, password: Option<&SecretString>) {
         }
     }
 }
-///
+
 /// Resolve password for a connection from the OS keychain.
-///
-/// Returns `None` if absent (caller should prompt), never logs the secret.
-/// Wraps `pgnative_storage::keychain::get_password` with sanitized error mapping.
 #[must_use]
-pub fn resolve_password(id: ConnectionId) -> Option<secrecy::SecretString> {
+pub fn resolve_password(id: ConnectionId) -> Option<SecretString> {
     pgnative_storage::keychain::get_password(id.0).ok()
 }
 
 /// Persist password to OS keychain.
+///
+/// # Errors
+///
+/// Returns any keychain backend error.
 pub fn store_password(
     id: ConnectionId,
-    password: secrecy::SecretString,
+    password: SecretString,
 ) -> Result<(), pgnative_storage::keychain::KeychainError> {
     pgnative_storage::keychain::set_password(id.0, password)
 }
 
 /// Remove password from keychain on connection deletion.
+///
+/// # Errors
+///
+/// Returns any keychain backend error.
 pub fn delete_password(id: ConnectionId) -> Result<(), pgnative_storage::keychain::KeychainError> {
     pgnative_storage::keychain::delete_password(id.0)
 }
 
 // ---------------------------------------------------------------------------
-// eframe integration — PgnativeApp (§30: render is pure, no SQL/FS blocking)
+// Rune UI Application State
 // ---------------------------------------------------------------------------
 
-/// Top-level eframe app wiring explorer/editor/results/layout/theme/history.
-///
-/// All heavy work (DB, storage, keychain) happens via `AppCommand` dispatch
-/// on a Tokio task or the controller channel — `update()` only drains events
-/// and renders from snapshot state per §30.
+/// Top-level Rune application state wiring explorer, editor, results,
+/// connections, history, and transaction dialogs.
+#[allow(clippy::struct_excessive_bools)]
 pub struct PgnativeApp {
+    /// Command/event controller shared with the Tokio runtime.
     pub controller: AppController,
+    /// Persisted UI layout and filter state.
     pub ui_state: crate::ui::layout::UiState,
-    pub viewport: pgnative_results::viewport::ViewportState,
+    /// Virtualized results viewport state.
+    pub viewport: ViewportState,
+    /// Active visual theme (dark or light).
     pub theme: crate::ui::theme::Theme,
+    /// Optional explicit user theme override (`None` follows system / `--theme`).
+    pub theme_override: Option<bool>,
+    /// Current schema snapshot for explorer and completions.
     pub schema: Option<Arc<SchemaModel>>,
+    /// Open SQL editor tabs keyed by tab id.
     pub editor_tabs: HashMap<String, crate::ui::editor::EditorTab>,
+    /// Stable tab display order.
+    pub tab_order: Vec<String>,
+    /// Currently active editor tab id.
     pub active_tab: Option<String>,
+    /// Explorer filter text edit buffer.
+    pub explorer_filter: TextEdit,
+    /// Schema names explicitly collapsed by the user.
+    pub collapsed_schemas: HashSet<String>,
+    /// Relation keys (`schema.name`) explicitly expanded by the user.
+    pub expanded_relations: HashSet<String>,
+    /// Whether the functions section in the explorer is expanded.
+    pub functions_expanded: bool,
+    /// Current history search query string.
     pub history_query: String,
+    /// History search text edit buffer.
+    pub history_edit: TextEdit,
+    /// History search result snippets.
     pub history_results: Vec<String>,
+    /// Plain connection form snapshot.
     pub connection_form: crate::ui::connections::ConnectionForm,
-    /// Last connection error, shown inline in the connections panel.
+    /// Interactive Rune text edit buffers for the connection form.
+    pub connection_edits: crate::ui::connections::ConnectionFormEdits,
+    /// Whether the bottom connections drawer is open.
+    pub connections_open: bool,
+    /// Whether the right history panel is visible.
+    pub history_open: bool,
+    /// Last connection error, shown inline in the connections drawer.
     pub connect_error: Option<String>,
-    /// Last query/transaction error, shown as a banner above the results
-    /// grid. E2E proved `Error{op:execute}` otherwise only hits the log,
-    /// leaving the user staring at stale rows with zero feedback.
+    /// Last query or transaction error, shown above the results grid.
     pub query_error: Option<String>,
-    /// Connection that Run/Refresh target — set on successful connect, never
-    /// guessed from `HashMap` iteration order.
+    /// Active connection id targeted by Run and Refresh Schema.
     pub active_connection: Option<ConnectionId>,
-    /// Display name snapshot for the status pill (form name or host/db),
-    /// taken at Connect click time; cleared on disconnect.
+    /// Display name snapshot for the top bar status pill.
     pub active_connection_name: Option<String>,
-    /// Most recent streaming query — Esc/Cancel and Export target this.
+    /// In-flight streaming query id.
     pub active_query: Option<QueryId>,
-    /// Connection with an open txn awaiting a commit/rollback/keep-open
-    /// decision (§22). Set by `DisconnectRequiresDecision`, cleared when the
-    /// connection reports `disconnected` or the user keeps it open.
+    /// Connection awaiting a commit/rollback/keep-open decision before disconnect.
     pub pending_disconnect: Option<ConnectionId>,
-    /// Last successfully finished query — Export stays available after the
-    /// stream completes (store still holds its buffered rows until next Execute).
+    /// Most recent finished query id (export target).
     pub last_completed_query: Option<QueryId>,
-    /// Result of the last export (saved path or error), shown under results.
+    /// Result of the last export operation.
     pub export_status: Option<String>,
-    /// Shared result store (populated by async execution layer).
-    pub store: Arc<parking_lot::RwLock<pgnative_results::store::ResultStore>>,
-    completion_cache: Option<Arc<pgnative_schema::completion::CompletionEngine>>,
-    completion_schema_ptr: Option<*const pgnative_schema::model::SchemaModel>,
+    /// Shared bounded result store populated by the async execution layer.
+    pub store: Arc<RwLock<ResultStore>>,
+    completion_cache: RefCell<Option<(usize, Arc<CompletionEngine>)>>,
     runtime_handle: Option<tokio::task::JoinHandle<()>>,
-    last_editor_persist: std::time::Instant,
+    last_editor_persist: Instant,
+}
+
+impl Default for PgnativeApp {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PgnativeApp {
+    /// Construct initial application state without performing blocking I/O.
     #[must_use]
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Apply theme eagerly (custom visuals + type scale, not stock)
+    pub fn new() -> Self {
         let theme = crate::ui::theme::Theme::dark();
-        theme.apply(&cc.egui_ctx);
-
-        // Restore UI state: default immediately; load persisted state off UI thread.
         let ui_state = crate::ui::layout::UiState::default();
+        let store = Arc::new(RwLock::new(ResultStore::new(StoreConfig::default())));
+        let controller = AppController::new();
 
-        let store: Arc<parking_lot::RwLock<pgnative_results::store::ResultStore>> = Arc::new(
-            parking_lot::RwLock::new(pgnative_results::store::ResultStore::new(
-                pgnative_results::store::StoreConfig::default(),
-            )),
-        );
-        let mut controller = AppController::new();
-        let mut runtime_handle: Option<tokio::task::JoinHandle<()>> = None;
-        // Spawn single AppRuntime dispatcher if a Tokio handle is available.
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let (_dummy_tx, dummy_rx) = crossbeam_channel::bounded::<AppCommand>(256);
-            let cmd_rx = std::mem::replace(&mut controller.cmd_rx, dummy_rx);
-            let event_tx = controller.event_tx.clone();
-            let state = Arc::clone(&controller.state);
-            let store_clone = Arc::clone(&store);
-            let rt_handle =
-                crate::runtime::spawn_runtime(cmd_rx, event_tx.clone(), store_clone, state);
-            // Keep handle so Drop can abort; also forward completion
-            runtime_handle = Some(handle.spawn(async move {
-                let _ = rt_handle.await;
-            }));
-            // Load persisted UI state off the render thread (§30)
-            let ev_tx = event_tx;
-            handle.spawn_blocking(move || {
-                if let Ok(conn) = open_app_db(&app_db_path()) {
-                    if let Ok(Some(v)) = pgnative_storage::preferences::get(&conn, "ui_state") {
-                        if let Ok(restored) =
-                            serde_json::from_value::<crate::ui::layout::UiState>(v)
-                        {
-                            let _ = ev_tx
-                                .try_send(AppEvent::PreferencesRestored { ui_state: restored });
-                        }
-                    }
-                }
-            });
-        }
-
-        // Populate history panel with recents on launch (empty query → recents).
-        // Harmless if no runtime is running: the command just sits undrained.
-        controller.send_command(AppCommand::HistorySearch {
-            query: String::new(),
-        });
-
-        // First frame is usable immediately: one tab with a starter query
-        // so the user can connect and hit Ctrl+Enter without setup.
         let mut editor_tabs = HashMap::new();
-        let mut first_tab = crate::ui::editor::EditorTab::new("tab-1");
-        first_tab.content = "-- Connect above, then Ctrl+Enter to run\nSELECT 1;".to_string();
+        let starter_sql = "-- Open Connections to connect, then press Ctrl+Enter to run\nSELECT 1;";
+        let first_tab = crate::ui::editor::EditorTab::with_content("tab-1", starter_sql);
         editor_tabs.insert("tab-1".to_string(), first_tab);
+
+        let connection_form = crate::ui::connections::ConnectionForm::default();
+        let connection_edits =
+            crate::ui::connections::ConnectionFormEdits::from_form(&connection_form);
 
         Self {
             controller,
             ui_state,
-            viewport: pgnative_results::viewport::ViewportState::default(),
+            viewport: ViewportState::default(),
             theme,
+            theme_override: None,
             schema: None,
             editor_tabs,
+            tab_order: vec!["tab-1".to_string()],
             active_tab: Some("tab-1".to_string()),
+            explorer_filter: TextEdit::default(),
+            collapsed_schemas: HashSet::new(),
+            expanded_relations: HashSet::new(),
+            functions_expanded: false,
             history_query: String::new(),
+            history_edit: TextEdit::default(),
             history_results: Vec::new(),
-            connection_form: crate::ui::connections::ConnectionForm::default(),
+            connection_form,
+            connection_edits,
+            connections_open: false,
+            history_open: true,
             connect_error: None,
             query_error: None,
             active_connection: None,
@@ -591,15 +640,69 @@ impl PgnativeApp {
             last_completed_query: None,
             export_status: None,
             store,
-            completion_cache: None,
-            completion_schema_ptr: None,
-            runtime_handle,
-            last_editor_persist: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            completion_cache: RefCell::new(None),
+            runtime_handle: None,
+            last_editor_persist: Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
         }
     }
 
-    fn poll_events(&mut self) {
-        for ev in self.controller.drain_events() {
+    /// Start the Tokio `AppRuntime` and event wakeup bridge when a Tokio runtime is active.
+    pub fn start_runtime(&mut self, waker: Waker) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+
+        let (_dummy_tx, dummy_rx) = crossbeam_channel::bounded::<AppCommand>(256);
+        let cmd_rx = std::mem::replace(&mut self.controller.cmd_rx, dummy_rx);
+
+        // Route runtime events through a wakeup bridge so Rune sleeps at 0% CPU when idle.
+        let (raw_ev_tx, raw_ev_rx) = crossbeam_channel::bounded::<AppEvent>(256);
+        let ui_ev_tx = self.controller.event_tx.clone();
+        let state = Arc::clone(&self.controller.state);
+        let store_clone = Arc::clone(&self.store);
+
+        let rt_handle =
+            crate::runtime::spawn_runtime(cmd_rx, raw_ev_tx.clone(), store_clone, state);
+
+        handle.spawn_blocking(move || {
+            while let Ok(ev) = raw_ev_rx.recv() {
+                let _ = ui_ev_tx.try_send(ev);
+                waker();
+            }
+        });
+
+        self.runtime_handle = Some(handle.spawn(async move {
+            let _ = rt_handle.await;
+        }));
+
+        // Load persisted UI state off the UI thread.
+        handle.spawn_blocking(move || {
+            if let Ok(conn) = open_app_db(&app_db_path()) {
+                if let Ok(Some(v)) = pgnative_storage::preferences::get(&conn, "ui_state") {
+                    if let Ok(restored) = serde_json::from_value::<crate::ui::layout::UiState>(v) {
+                        let _ = raw_ev_tx
+                            .try_send(AppEvent::PreferencesRestored { ui_state: restored });
+                    }
+                }
+            }
+        });
+
+        if self.history_results.is_empty() {
+            self.controller.send_command(AppCommand::HistorySearch {
+                query: String::new(),
+            });
+        }
+    }
+
+    /// Drain all pending [`AppEvent`]s and return `true` if any state changed.
+    pub fn poll_events(&mut self) -> bool {
+        let events = self.controller.drain_events();
+        if events.is_empty() {
+            return false;
+        }
+        for ev in events {
             match ev {
                 AppEvent::SchemaUpdated { model, .. } => {
                     self.schema = Some(model);
@@ -621,14 +724,12 @@ impl PgnativeApp {
                     tracing::info!(state = %state, "connection state");
                 }
                 AppEvent::Error { op, message } => {
-                    // Back-compat: history search still emits Error{op:"history"} until
-                    // runtime migrates to HistoryResults (small append, no break).
                     if op == "history" {
                         if message.is_empty() {
                             self.history_results.clear();
                         } else {
                             self.history_results =
-                                message.split("\n---\n").map(|s| s.to_string()).collect();
+                                message.split("\n---\n").map(ToOwned::to_owned).collect();
                         }
                     } else {
                         if op == "connect" {
@@ -637,10 +738,6 @@ impl PgnativeApp {
                         if op == "export" {
                             self.export_status = Some(message.clone());
                         }
-                        // Query/txn failures must surface in the central
-                        // panel — warn-only leaves stale rows on screen.
-                        // ("query" is the runtime's op for failed Execute;
-                        // "execute" covers the not-connected guard.)
                         if op == "execute" || op == "query" || op == "commit" || op == "rollback" {
                             self.query_error = Some(message.clone());
                         }
@@ -651,6 +748,7 @@ impl PgnativeApp {
                     self.pending_disconnect = Some(id);
                 }
                 AppEvent::PreferencesRestored { ui_state } => {
+                    self.explorer_filter.replace_text(&ui_state.search);
                     self.ui_state = ui_state;
                 }
                 AppEvent::HistoryResults { results } => {
@@ -658,8 +756,6 @@ impl PgnativeApp {
                 }
                 AppEvent::QueryProgress { query_id, .. } => {
                     self.active_query = Some(query_id);
-                    // A new stream invalidates the previous finished result
-                    // and any previous error banner.
                     self.last_completed_query = None;
                     self.query_error = None;
                 }
@@ -675,55 +771,216 @@ impl PgnativeApp {
                     }
                 }
                 AppEvent::ExportProgress { written, path, .. } => {
-                    self.export_status = Some(format!("exported {written} rows → {path}"));
+                    self.export_status = Some(format!("Exported {written} rows to {path}"));
                 }
-                _ => {}
             }
         }
+        true
     }
 
-    /// Shortcuts: Ctrl+Enter execute, Esc cancel, F5 refresh (§32).
-    /// Must be called from `ui()` after `ctx` is cloned; uses `ctx.input`.
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        // Ctrl+Enter → execute active tab
-        let exec = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
-        if exec {
-            if let Some(tab_id) = self.active_tab.clone() {
-                if let Some(tab) = self.editor_tabs.get(&tab_id) {
-                    if let Some(conn_id) = self.active_connection {
-                        self.controller.send_command(AppCommand::Execute {
-                            tab: tab.id.clone(),
-                            sql: tab.content.clone(),
-                            connection: conn_id,
-                        });
-                    }
+    /// Sync [`Self::connection_form`] from the Rune text edit buffers.
+    pub fn sync_connection_form_from_edits(&mut self) {
+        self.connection_form = self
+            .connection_edits
+            .to_form(&self.connection_form.ssl_mode);
+    }
+
+    /// Validate form fields, persist non-secret config off-thread, and dispatch `ConnectDirect`.
+    pub fn connect_from_form(&mut self) {
+        self.sync_connection_form_from_edits();
+        let display_name = if self.connection_form.name.trim().is_empty() {
+            format!(
+                "{} / {}",
+                self.connection_form.host.trim(),
+                self.connection_form.dbname.trim()
+            )
+        } else {
+            self.connection_form.name.trim().to_owned()
+        };
+        match build_connection_from_form(&self.connection_form) {
+            Ok((cfg, password)) => {
+                self.connect_error = None;
+                self.active_connection_name = Some(display_name);
+                let cfg_for_persist = cfg.clone();
+                let pw_for_persist = password.clone();
+                let persist = move || persist_connection(&cfg_for_persist, pw_for_persist.as_ref());
+                if let Ok(h) = tokio::runtime::Handle::try_current() {
+                    h.spawn_blocking(persist);
+                } else {
+                    std::thread::spawn(persist);
                 }
-            }
-        }
-        // Esc → cancel last query
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if let Some(qid) = self.active_query {
-                self.controller
-                    .send_command(AppCommand::Cancel { query_id: qid });
-            }
-        }
-        // F5 → refresh schema
-        if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
-            if let Some(conn_id) = self.active_connection {
-                self.controller.send_command(AppCommand::RefreshSchema {
-                    connection: conn_id,
+                self.controller.send_command(AppCommand::ConnectDirect {
+                    config: cfg,
+                    password,
                 });
             }
+            Err(e) => {
+                self.connect_error = Some(e);
+            }
         }
     }
 
-    fn tx_badge_text(&self) -> Option<(String, egui::Color32)> {
-        // Derive from canonical ConnectionState::tx() plus AppState::tx fallback.
+    /// Dispatch a disconnect command for `id`.
+    pub fn request_disconnect(&mut self, id: ConnectionId) {
+        self.controller.send_command(AppCommand::Disconnect { id });
+    }
+
+    /// Create and focus a new SQL editor tab.
+    pub fn create_new_tab(&mut self) {
+        let id = format!("tab-{}", self.tab_order.len() + 1);
+        self.editor_tabs
+            .insert(id.clone(), crate::ui::editor::EditorTab::new(id.clone()));
+        self.tab_order.push(id.clone());
+        self.active_tab = Some(id.clone());
+        self.ui_state.active_tab = Some(id);
+    }
+
+    /// Sync active tab text/caret and debounce SQLite persistence off the UI thread.
+    pub fn on_editor_changed(&mut self, tab_id: &str) {
+        let Some(tab) = self.editor_tabs.get_mut(tab_id) else {
+            return;
+        };
+        tab.sync_from_edit();
+
+        let now = Instant::now();
+        let debounce = Duration::from_millis(350);
+        if now.duration_since(self.last_editor_persist) < debounce {
+            return;
+        }
+        self.last_editor_persist = now;
+
+        let tab_id_clone = tab.id.clone();
+        let content_clone = tab.content.clone();
+        let cursor_clone = tab.cursor;
+        let persist = move || {
+            if let Ok(conn) = open_app_db(&app_db_path()) {
+                let _ = pgnative_storage::editor_state::upsert(
+                    &conn,
+                    &pgnative_storage::editor_state::EditorTab {
+                        tab_id: tab_id_clone,
+                        connection_id: None,
+                        content: content_clone,
+                        cursor: cursor_clone,
+                        selection: None,
+                    },
+                );
+            }
+        };
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn_blocking(persist);
+        } else {
+            std::thread::spawn(persist);
+        }
+    }
+
+    /// Execute the active tab's SQL against the active connection.
+    pub fn execute_active_tab(&mut self) {
+        let Some(tab_id) = self.active_tab.clone() else {
+            return;
+        };
+        let Some(tab) = self.editor_tabs.get(&tab_id) else {
+            return;
+        };
+        let Some(conn_id) = self.active_connection else {
+            self.query_error = Some("Not connected. Open Connections to connect first.".into());
+            return;
+        };
+        self.controller.send_command(AppCommand::Execute {
+            tab: tab.id.clone(),
+            sql: tab.content.clone(),
+            connection: conn_id,
+        });
+    }
+
+    /// Cancel the currently streaming query, if any.
+    pub fn cancel_active_query(&mut self) {
+        if let Some(qid) = self.active_query {
+            self.controller
+                .send_command(AppCommand::Cancel { query_id: qid });
+        }
+    }
+
+    /// Load a SQL query from history into the active tab and re-run it if connected.
+    pub fn load_history_entry(&mut self, sql: &str) {
+        let tab_id = if let Some(id) = self.active_tab.clone() {
+            id
+        } else {
+            self.create_new_tab();
+            self.active_tab
+                .clone()
+                .unwrap_or_else(|| "tab-1".to_string())
+        };
+        if let Some(tab) = self.editor_tabs.get_mut(&tab_id) {
+            tab.set_content(sql);
+        }
+        if let Some(conn_id) = self.active_connection {
+            self.controller.send_command(AppCommand::Execute {
+                tab: tab_id,
+                sql: sql.to_owned(),
+                connection: conn_id,
+            });
+        }
+    }
+
+    /// Splice a chosen completion item over the typed prefix before `cursor_bytes`.
+    pub fn apply_completion(
+        &mut self,
+        tab_id: &str,
+        cursor_bytes: usize,
+        prefix_len: usize,
+        insert: &str,
+    ) {
+        let Some(tab) = self.editor_tabs.get_mut(tab_id) else {
+            return;
+        };
+        let end = cursor_bytes.min(tab.content.len());
+        let start = end.saturating_sub(prefix_len);
+        if tab.content.get(start..end).is_some() {
+            tab.content.replace_range(start..end, insert);
+            let new_cursor = start + insert.len();
+            tab.cursor = new_cursor;
+            tab.edit.replace_text(&tab.content);
+            tab.edit.set_caret(new_cursor);
+        }
+    }
+
+    /// Return a cached [`CompletionEngine`] for `schema` (rebuilt only when schema changes).
+    #[must_use]
+    pub fn completion_engine_for(&self, schema: &SchemaModel) -> Arc<CompletionEngine> {
+        let ptr = std::ptr::from_ref(schema) as usize;
+        let mut cache = self.completion_cache.borrow_mut();
+        if let Some((cached_ptr, engine)) = cache.as_ref() {
+            if *cached_ptr == ptr {
+                return Arc::clone(engine);
+            }
+        }
+        let engine = Arc::new(CompletionEngine::new(schema));
+        *cache = Some((ptr, Arc::clone(&engine)));
+        engine
+    }
+
+    /// Toggle between dark and light themes and update native window chrome.
+    pub fn toggle_theme(&mut self, tx: &mut Tx) {
+        let next_dark = !self.theme.is_dark;
+        self.theme_override = Some(next_dark);
+        self.theme = if next_dark {
+            crate::ui::theme::Theme::dark()
+        } else {
+            crate::ui::theme::Theme::light()
+        };
+        tx.set_color_scheme(if next_dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        });
+    }
+
+    fn tx_badge(&self, t: &crate::ui::theme::Theme) -> Option<(&'static str, Color)> {
         let state = self.controller.state.read();
         let in_tx = state.connections.values().any(|cs| {
             matches!(
                 cs.tx_state(),
-                Some(TxState::InTransaction { .. }) | Some(TxState::InFailedTransaction)
+                Some(TxState::InTransaction { .. } | TxState::InFailedTransaction)
             )
         }) || state.tx.values().any(|tx| {
             matches!(
@@ -731,506 +988,257 @@ impl PgnativeApp {
                 TxState::InTransaction { .. } | TxState::InFailedTransaction
             )
         });
-        drop(state);
         if !in_tx {
             return None;
         }
-        // Distinguish failed transactions (red) from clean ones (green).
-        let failed = self
-            .controller
-            .state
-            .read()
+        let failed = state
             .connections
             .values()
             .any(|cs| matches!(cs.tx_state(), Some(TxState::InFailedTransaction)))
-            || self
-                .controller
-                .state
-                .read()
+            || state
                 .tx
                 .values()
                 .any(|tx| matches!(tx, TxState::InFailedTransaction));
+        drop(state);
         if failed {
-            Some(("TX ERR".to_string(), self.theme.danger))
+            Some(("TX ERR", t.danger))
         } else {
-            Some(("TX".to_string(), self.theme.success))
+            Some(("TX", t.success))
         }
     }
-}
 
-impl eframe::App for PgnativeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Poll controller events (non-blocking) before render
-        self.poll_events();
-        let ctx = ui.ctx().clone();
-        // Keyboard shortcuts (§32): Ctrl+Enter execute, Esc cancel, F5 refresh
-        self.handle_shortcuts(&ctx);
+    /// Root Rune view function.
+    #[must_use]
+    pub fn view(s: &Self, cx: &mut Cx<Self>) -> El {
+        let is_dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
+        let t = if is_dark {
+            crate::ui::theme::Theme::dark()
+        } else {
+            crate::ui::theme::Theme::light()
+        };
+        let k = t.kit();
+        let mut layer: Vec<El> = Vec::new();
 
-        // Top bar: brand + connection status pill + Tx badge + actions + theme toggle
-        egui::Panel::top("top_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("pgNative").strong().size(15.0));
-                // Connection status pill — green dot + name when live,
-                // muted dot + "Not connected" otherwise.
-                let dot = if self.active_connection.is_some() {
-                    self.theme.success
-                } else {
-                    self.theme.text_faint
-                };
-                let name = self
-                    .active_connection_name
-                    .clone()
-                    .unwrap_or_else(|| "Not connected".to_string());
-                self.theme
-                    .band()
-                    .corner_radius(egui::CornerRadius::same(10))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 4.0, dot);
-                            ui.label(
-                                egui::RichText::new(name)
-                                    .small()
-                                    .color(self.theme.text_secondary),
-                            );
-                        });
-                    });
-                // Tx badge (§22) — visible when any connection is in transaction
-                if let Some((label, color)) = self.tx_badge_text() {
-                    self.theme
-                        .band()
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(8.0, 8.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().circle_filled(rect.center(), 4.0, color);
-                                ui.label(egui::RichText::new(label).small().strong().color(color));
-                            });
-                        });
-                }
-                if ui.button("New Tab").clicked() {
-                    let id = format!("tab-{}", self.editor_tabs.len() + 1);
-                    self.editor_tabs
-                        .insert(id.clone(), crate::ui::editor::EditorTab::new(id.clone()));
-                    self.active_tab = Some(id);
-                    self.controller.send_command(AppCommand::HistorySearch {
-                        query: String::new(),
-                    });
-                }
-                if ui.button("Refresh Schema").clicked() {
-                    if let Some(id) = self.active_connection {
-                        self.controller
-                            .send_command(AppCommand::RefreshSchema { connection: id });
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if self.theme.is_dark { "Light" } else { "Dark" };
-                    if ui.button(label).clicked() {
-                        self.theme = if self.theme.is_dark {
-                            crate::ui::theme::Theme::light()
-                        } else {
-                            crate::ui::theme::Theme::dark()
-                        };
-                        self.theme.apply(&ctx);
-                    }
-                });
-            });
-        });
+        // Top toolbar
+        let conn_dot_color = if s.active_connection.is_some() {
+            t.success
+        } else {
+            t.text_faint
+        };
+        let conn_name = s
+            .active_connection_name
+            .as_deref()
+            .unwrap_or("Not connected");
 
-        // Left: explorer — reads Arc<SchemaModel> snapshot, filterable
-        let schema_clone = self.schema.clone();
-        egui::Panel::left("explorer")
-            .resizable(true)
-            .default_size(260.0)
-            .show(ui, |ui| {
-                ui.label(self.theme.section_label("Explorer"));
-                ui.text_edit_singleline(&mut self.ui_state.search);
-                let model_ref = schema_clone.as_deref();
-                crate::ui::explorer::show_explorer(ui, model_ref, &self.ui_state.search);
-            });
+        let status_pill = row()
+            .key("conn-status-pill")
+            .px(10.0)
+            .py(4.0)
+            .gap(6.0)
+            .center_y()
+            .radius(999.0)
+            .fill(t.elevated)
+            .border(1.0, t.border)
+            .child(
+                el().size(8.0, 8.0)
+                    .radius(4.0)
+                    .fill(conn_dot_color)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(conn_name)
+                    .font(TextStyle::new(11.5, 500.0).lh(16.0))
+                    .color(t.text_secondary),
+            );
 
-        // Right: history panel (FTS) — driven by HistorySearch command.
-        // Clicking an entry loads it into the editor and re-runs it when connected.
-        let picked = egui::Panel::right("history")
-            .resizable(true)
-            .default_size(280.0)
-            .show(ui, |ui| {
-                ui.label(self.theme.section_label("History"));
-                let resp = ui.text_edit_singleline(&mut self.history_query);
-                if resp.changed() {
-                    self.controller.send_command(AppCommand::HistorySearch {
-                        query: self.history_query.clone(),
-                    });
-                }
-                crate::ui::history_panel::show_history(
-                    ui,
-                    &self.history_query,
-                    &self.history_results,
-                )
-            })
-            .inner;
-        if let Some(sql) = picked {
-            let tab_id = match self.active_tab.clone() {
-                Some(id) => id,
-                None => {
-                    let id = format!("tab-{}", self.editor_tabs.len() + 1);
-                    self.editor_tabs
-                        .insert(id.clone(), crate::ui::editor::EditorTab::new(id.clone()));
-                    self.active_tab = Some(id.clone());
-                    id
-                }
-            };
-            if let Some(tab) = self.editor_tabs.get_mut(&tab_id) {
-                tab.content = sql.clone();
-            }
-            if let Some(conn_id) = self.active_connection {
-                self.controller.send_command(AppCommand::Execute {
-                    tab: tab_id,
-                    sql,
-                    connection: conn_id,
-                });
-            }
+        let mut top_bar = row()
+            .key("top-bar")
+            .w_full()
+            .h(44.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .fill(t.panel)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(
+                text("pgNative")
+                    .font(TextStyle::new(14.5, 700.0).lh(20.0))
+                    .color(t.text_primary),
+            )
+            .child(status_pill);
+
+        if let Some((badge_label, badge_color)) = s.tx_badge(&t) {
+            top_bar = top_bar.child(
+                row()
+                    .key("tx-badge")
+                    .px(8.0)
+                    .py(3.0)
+                    .gap(5.0)
+                    .center_y()
+                    .radius(999.0)
+                    .fill(badge_color.alpha(0.16))
+                    .border(1.0, badge_color)
+                    .child(
+                        el().size(7.0, 7.0)
+                            .radius(3.5)
+                            .fill(badge_color)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(badge_label)
+                            .font(TextStyle::new(11.0, 700.0).lh(14.0))
+                            .color(badge_color),
+                    ),
+            );
         }
 
-        // Bottom: connections panel (collapsible). NOTE: side/bottom panels must
-        // be declared BEFORE CentralPanel or egui gives them no space.
-        egui::Panel::bottom("connections").show(ui, |ui| {
-            ui.collapsing("Connections", |ui| {
-                crate::ui::connections::show_connections(ui, &mut self.connection_form);
-                if let Some(err) = &self.connect_error {
-                    ui.colored_label(self.theme.danger, err);
-                }
-                ui.horizontal(|ui| {
-                    if ui.add(self.theme.primary_button("Connect")).clicked() {
-                        let display_name = if self.connection_form.name.trim().is_empty() {
-                            format!(
-                                "{} / {}",
-                                self.connection_form.host, self.connection_form.dbname
-                            )
-                        } else {
-                            self.connection_form.name.clone()
-                        };
-                        match build_connection_from_form(&self.connection_form) {
-                            Ok((cfg, password)) => {
-                                self.connect_error = None;
-                                self.active_connection_name = Some(display_name);
-                                persist_connection(&cfg, password.as_ref());
-                                self.controller.send_command(AppCommand::ConnectDirect {
-                                    config: cfg,
-                                    password,
-                                });
-                            }
-                            Err(e) => {
-                                self.connect_error = Some(e);
-                            }
+        let theme_label = if t.is_dark { "Light" } else { "Dark" };
+        top_bar = top_bar
+            .child(
+                Button::new("New Tab")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|app: &mut Self| app.create_new_tab())
+                    .build(&k),
+            )
+            .child(
+                Button::new("Refresh Schema")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .disabled(s.active_connection.is_none())
+                    .shortcut("F5")
+                    .on_press(|app: &mut Self| {
+                        if let Some(id) = app.active_connection {
+                            app.controller
+                                .send_command(AppCommand::RefreshSchema { connection: id });
                         }
-                    }
-                    if let Some(id) = self.active_connection {
-                        if ui.button("Disconnect").clicked() {
-                            self.controller.send_command(AppCommand::Disconnect { id });
-                        }
-                    }
-                });
-            });
-        });
+                    })
+                    .build(&k),
+            )
+            .child(spacer())
+            .child(
+                Button::new("Connections")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .pressed(s.connections_open)
+                    .on_press(|app: &mut Self| {
+                        app.connections_open = !app.connections_open;
+                    })
+                    .build(&k),
+            )
+            .child(
+                Button::new("History")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .pressed(s.history_open)
+                    .on_press(|app: &mut Self| {
+                        app.history_open = !app.history_open;
+                    })
+                    .build(&k),
+            )
+            .child(
+                Button::new(theme_label)
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|app: &mut Self, tx: &mut Tx| app.toggle_theme(tx))
+                    .build(&k),
+            );
 
-        // Central: editor tabs + virtualized results grid
-        egui::CentralPanel::default().show(ui, |ui| {
-            // Editor
-            ui.horizontal(|ui| {
-                for tab_id in self.editor_tabs.keys().cloned().collect::<Vec<_>>() {
-                    let selected = self.active_tab.as_deref() == Some(&tab_id);
-                    if ui.selectable_label(selected, &tab_id).clicked() {
-                        self.active_tab = Some(tab_id.clone());
-                    }
-                }
-            });
-            if let Some(tab_id) = self.active_tab.clone() {
-                if let Some(tab) = self.editor_tabs.get_mut(&tab_id) {
-                    let mut content = tab.content.clone();
-                    let editor_id = egui::Id::new(("sql-editor", tab.id.clone()));
-                    let resp = self.theme.card().show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut content)
-                                .id(editor_id)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_rows(12)
-                                .desired_width(f32::INFINITY)
-                                .frame(egui::Frame::NONE)
-                                .hint_text("SELECT * FROM …"),
-                        )
-                    }).inner;
-                    if resp.changed() {
-                        tab.content = content;
-                        tab.cursor = tab.content.len();
-                        // Persist off UI thread per §30 — debounced to avoid per-keystroke thread explosion.
-                        let now = std::time::Instant::now();
-                        let debounce = std::time::Duration::from_millis(350);
-                        if now.duration_since(self.last_editor_persist) >= debounce {
-                            self.last_editor_persist = now;
-                            let tab_id_clone = tab.id.clone();
-                            let content_clone = tab.content.clone();
-                            let cursor_clone = tab.cursor;
-                            let persist = move || {
-                                if let Ok(conn) = open_app_db(&app_db_path()) {
-                                    let _ = pgnative_storage::editor_state::upsert(
-                                        &conn,
-                                        &pgnative_storage::editor_state::EditorTab {
-                                            tab_id: tab_id_clone,
-                                            connection_id: None,
-                                            content: content_clone,
-                                            cursor: cursor_clone,
-                                            selection: None,
-                                        },
-                                    );
-                                }
-                            };
-                            if let Ok(h) = tokio::runtime::Handle::try_current() {
-                                h.spawn_blocking(persist);
-                            } else {
-                                std::thread::spawn(persist);
-                            }
-                        }
-                    }
-                    // Completion — cursor-aware: real caret (1-frame lag) with
-                    // end-of-text fallback; aliases + dot-target from text
-                    // before the cursor; cache engine per schema Arc ptr (§30).
-                    if let Some(schema) = &self.schema {
-                        let ptr = Arc::as_ptr(schema);
-                        let engine: Arc<pgnative_schema::completion::CompletionEngine> =
-                            if self.completion_schema_ptr == Some(ptr) {
-                                if let Some(cached) = self.completion_cache.as_ref() {
-                                    Arc::clone(cached)
-                                } else {
-                                    let e = Arc::new(
-                                        pgnative_schema::completion::CompletionEngine::new(schema),
-                                    );
-                                    self.completion_cache = Some(Arc::clone(&e));
-                                    self.completion_schema_ptr = Some(ptr);
-                                    e
-                                }
-                            } else {
-                                let e = Arc::new(
-                                    pgnative_schema::completion::CompletionEngine::new(schema),
-                                );
-                                self.completion_cache = Some(Arc::clone(&e));
-                                self.completion_schema_ptr = Some(ptr);
-                                e
-                            };
-                        let cursor_bytes = egui::TextEdit::load_state(ui.ctx(), editor_id)
-                            .and_then(|s| s.cursor.char_range())
-                            .map(|r| {
-                                crate::ui::editor::char_to_byte(&tab.content, r.primary.index.0)
-                            })
-                            .unwrap_or(tab.content.len());
-                        tab.cursor = cursor_bytes;
-                        let before = tab.content.get(..cursor_bytes).unwrap_or("");
-                        let (prefix, dot_target) = crate::ui::editor::completion_target(before);
-                        if !prefix.is_empty() || dot_target.is_some() {
-                            let aliases = pgnative_schema::completion::extract_aliases_with_model(
-                                &tab.content,
-                                cursor_bytes,
-                                schema,
-                            );
-                            let completions = crate::ui::editor::completions_for(
-                                &engine,
-                                &prefix,
-                                &aliases,
-                                dot_target.as_deref(),
-                            );
-                            if !completions.is_empty() {
-                                let mut picked: Option<(usize, String)> = None;
-                                egui::Frame::new()
-                                    .fill(self.theme.elevated)
-                                    .stroke(egui::Stroke::new(1.0, self.theme.accent))
-                                    .corner_radius(egui::CornerRadius::same(
-                                        self.theme.radius_md,
-                                    ))
-                                    .inner_margin(egui::Margin::symmetric(8, 6))
-                                    .show(ui, |ui| {
-                                        for (idx, item) in completions.iter().take(8).enumerate() {
-                                            let kind_color = match item.kind {
-                                                pgnative_schema::completion::CompletionKind::Column => {
-                                                    self.theme.accent
-                                                }
-                                                pgnative_schema::completion::CompletionKind::Table => {
-                                                    self.theme.success
-                                                }
-                                                pgnative_schema::completion::CompletionKind::Schema => {
-                                                    self.theme.warn
-                                                }
-                                                pgnative_schema::completion::CompletionKind::Function => {
-                                                    self.theme.text_secondary
-                                                }
-                                            };
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .selectable_label(
-                                                        false,
-                                                        egui::RichText::new(&item.label).strong(),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    picked =
-                                                        Some((idx, item.insert_text.clone()));
-                                                }
-                                                ui.label(
-                                                    egui::RichText::new(format!(
-                                                        "{:?}",
-                                                        item.kind
-                                                    ))
-                                                    .small()
-                                                    .color(kind_color),
-                                                );
-                                            });
-                                        }
-                                        if completions.len() > 8 {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "+{} more…",
-                                                    completions.len() - 8
-                                                ))
-                                                .small()
-                                                .color(self.theme.text_faint),
-                                            );
-                                        }
-                                    });
-                                // Splice insert_text over the typed prefix.
-                                if let Some((_, insert)) = picked {
-                                    let replace_start = cursor_bytes.saturating_sub(prefix.len());
-                                    if tab.content.get(replace_start..cursor_bytes).is_some() {
-                                        tab.content
-                                            .replace_range(replace_start..cursor_bytes, &insert);
-                                        tab.cursor = replace_start + insert.len();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(self.theme.primary_button("Run (Ctrl+Enter)"))
-                            .clicked()
-                        {
-                            if let Some(conn_id) = self.active_connection {
-                                self.controller.send_command(AppCommand::Execute {
-                                    tab: tab.id.clone(),
-                                    sql: tab.content.clone(),
-                                    connection: conn_id,
-                                });
-                            }
-                        }
-                        if ui.button("Cancel (Esc)").clicked() {
-                            // Cancel last query if any
-                            if let Some(qid) = self.active_query {
-                                self.controller
-                                    .send_command(AppCommand::Cancel { query_id: qid });
-                            }
-                        }
-                    });
-                }
-            }
+        // Main horizontal workspace: Explorer | Editor + Results | Optional History
+        let center_col = col()
+            .key("center-workspace")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .child(crate::ui::editor::view_editor(s, &k, &mut layer))
+            .child(crate::ui::results::view_results(s, &k));
 
-            ui.separator();
+        let v_divider = |key: &'static str| el().key(key).w(1.0).h_full().fill(t.border);
 
-            // Query/txn failure banner — without this a failed query leaves
-            // stale rows on screen and the error only in the log.
-            if let Some(err) = self.query_error.clone() {
-                let theme = &self.theme;
-                theme.band().show(ui, |ui| {
-                    ui.label(egui::RichText::new(err).color(theme.danger));
-                });
-            }
+        let mut main_row = row()
+            .key("main-workspace")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(crate::ui::explorer::view_explorer(s, &k))
+            .child(v_divider("div-left"))
+            .child(center_col);
 
-            // Virtualized results — only visible + overscan rows (§18).
-            // Size the snapshot window from the available height so the
-            // scrolled-to rows are actually resident; the grid reports back
-            // the visible range for the next frame (see show_results).
-            let visible = (ui.available_height() / self.viewport.row_height)
-                .ceil()
-                .max(1.0) as usize;
-            self.viewport.len = visible + 2 * self.viewport.overscan;
-            let store_guard = self.store.read();
-            // Columns + rows under one read lock so header and body agree.
-            let columns = store_guard.columns();
-            let snap = self.viewport.snapshot(&store_guard);
-            drop(store_guard);
-            // Show via ui/results helper (ScrollArea::show_rows internally)
-            crate::ui::results::show_results(ui, &mut self.viewport, &snap, &columns, &self.theme);
-            self.theme.band().show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("{} rows · {:?}", snap.total, snap.state))
-                        .small()
-                        .color(self.theme.text_secondary),
-                );
-            });
-            // Minimal CSV export (§28): buffered rows → temp-dir file via runtime.
-            // JSON/SQL formats stay unwired until demanded (no fake buttons).
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Export:").weak().small());
-                let export_target = self.active_query.or(self.last_completed_query);
-                if ui
-                    .small_button("CSV")
-                    .on_hover_text("Save buffered rows as CSV")
-                    .clicked()
-                {
-                    if let Some(qid) = export_target {
-                        self.export_status = None;
-                        self.controller.send_command(AppCommand::Export {
-                            query_id: qid,
-                            format: ExportFormat::Csv,
-                        });
-                    }
-                }
-                if let Some(status) = &self.export_status {
-                    ui.label(egui::RichText::new(status).weak().small());
-                }
-            });
-        });
+        if s.history_open {
+            main_row = main_row
+                .child(v_divider("div-right"))
+                .child(crate::ui::history_panel::view_history(s, &k));
+        }
 
-        // Disconnect decision dialog (§22): an open txn blocks teardown until
-        // the user commits, rolls back, or keeps the connection open.
-        if let Some(id) = self.pending_disconnect {
-            egui::Window::new("Transaction active")
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .collapsible(false)
-                .resizable(false)
-                .show(&ctx, |ui| {
-                    ui.label(
-                        "This connection has an open transaction.\n\
-                         Disconnecting must commit it, roll it back, or wait.",
-                    );
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(self.theme.primary_button("Commit + disconnect"))
-                            .clicked()
-                        {
-                            self.controller
+        let mut body = col()
+            .key("app-shell")
+            .w_full()
+            .h_full()
+            .fill(t.app_bg)
+            .child(top_bar)
+            .child(main_row);
+
+        if s.connections_open {
+            body = body.child(crate::ui::connections::view_connections(s, &k, &mut layer));
+        }
+
+        // Modal TX Disconnect Decision Dialog
+        if let Some(id) = s.pending_disconnect {
+            let footer = row()
+                .key("tx-dialog-actions")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    Button::new("Commit + disconnect")
+                        .control_size(ControlSize::Regular)
+                        .skin(t.primary_button_skin(&k))
+                        .on_press(move |app: &mut Self| {
+                            app.controller
                                 .send_command(AppCommand::ResolveTransaction { id, commit: true });
-                        }
-                        if ui
-                            .add(self.theme.danger_button("Rollback + disconnect"))
-                            .clicked()
-                        {
-                            self.controller
+                        })
+                        .build(&k),
+                )
+                .child(
+                    Button::new("Rollback + disconnect")
+                        .control_size(ControlSize::Regular)
+                        .skin(t.danger_button_skin(&k))
+                        .on_press(move |app: &mut Self| {
+                            app.controller
                                 .send_command(AppCommand::ResolveTransaction { id, commit: false });
-                        }
-                        if ui.button("Keep open").clicked() {
-                            // UI-local: the session is untouched, just dismiss.
-                            self.pending_disconnect = None;
-                        }
-                    });
-                });
+                        })
+                        .build(&k),
+                )
+                .child(spacer())
+                .child(
+                    Button::new("Keep open")
+                        .control_size(ControlSize::Regular)
+                        .variant(ButtonVariant::Outline)
+                        .on_press(|app: &mut Self| {
+                            app.pending_disconnect = None;
+                        })
+                        .build(&k),
+                );
+
+            Dialog::alert("tx-disconnect-dialog", "Transaction active")
+                .open(true)
+                .width(460.0)
+                .fit()
+                .body_padded(true)
+                .description(
+                    "This connection has an open transaction. Commit or roll it back before disconnecting, or keep the session open.",
+                )
+                .footer(footer)
+                .on_close(|app: &mut Self| {
+                    app.pending_disconnect = None;
+                })
+                .build(&k, &mut layer);
         }
 
-        // Repaint when streaming results
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        root(body, layer)
     }
 }
 
@@ -1242,33 +1250,372 @@ impl Drop for PgnativeApp {
     }
 }
 
-/// Launch the native eframe window.
+/// Window-wide keyboard shortcuts: Ctrl/Cmd+Enter run, Esc dismiss/cancel, F5 refresh.
+pub fn handle_key_capture(s: &mut PgnativeApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if (ev.mods.ctrl || ev.mods.cmd) && ev.key == Key::Enter {
+        s.execute_active_tab();
+        return true;
+    }
+    if ev.key == Key::Escape {
+        if s.pending_disconnect.is_some() {
+            s.pending_disconnect = None;
+            return true;
+        }
+        if s.active_query.is_some() {
+            s.cancel_active_query();
+            return true;
+        }
+    }
+    if ev.key == Key::Function(5) {
+        if let Some(conn_id) = s.active_connection {
+            s.controller.send_command(AppCommand::RefreshSchema {
+                connection: conn_id,
+            });
+            return true;
+        }
+    }
+    false
+}
+
+fn setup_app(s: &mut PgnativeApp, waker: Waker) {
+    s.start_runtime(waker);
+}
+
+fn poll_app(s: &mut PgnativeApp, _now: f64, _tx: &mut Tx) -> bool {
+    s.poll_events()
+}
+
+// ---------------------------------------------------------------------------
+// Headless scenes for visual verification and snapshot testing
+// ---------------------------------------------------------------------------
+
+fn sample_schema() -> Arc<SchemaModel> {
+    use pgnative_schema::model::build::Builder;
+    use pgnative_schema::model::column::Column;
+    use pgnative_schema::model::relation::{Function, PrimaryKey, Relation};
+    use pgnative_schema::model::schema::Schema;
+    use pgnative_schema::model::types::{Id, Nullability, Oid, RelationKind, ValueSource};
+
+    let mut b = Builder::new();
+    let t_int8 = Id(1);
+    let t_text = Id(2);
+    let t_bool = Id(3);
+    let t_numeric = Id(4);
+    let t_timestamptz = Id(5);
+    let t_date = Id(6);
+    b.add_type(t_int8, "bigint".into());
+    b.add_type(t_text, "text".into());
+    b.add_type(t_bool, "boolean".into());
+    b.add_type(t_numeric, "numeric".into());
+    b.add_type(t_timestamptz, "timestamptz".into());
+    b.add_type(t_date, "date".into());
+
+    let s_public = b.add_schema(Schema {
+        id: Id(0),
+        name: "public".into(),
+        comment: None,
+    });
+    let s_analytics = b.add_schema(Schema {
+        id: Id(1),
+        name: "analytics".into(),
+        comment: None,
+    });
+
+    let col_def = |id: u32, owner: u32, pos: u16, name: &str, ty: Id, nn: bool| Column {
+        id: Id(id),
+        owner: Id(owner),
+        name: name.into(),
+        position: pos,
+        ty,
+        nullability: if nn {
+            Nullability::NotNull
+        } else {
+            Nullability::Nullable
+        },
+        has_default: false,
+        default_expr: None,
+        value_source: ValueSource::Stored,
+    };
+
+    let r_users = b.add_relation(Relation {
+        id: Id(0),
+        schema: s_public,
+        oid: Oid(16384),
+        name: "users".into(),
+        kind: RelationKind::Table,
+        columns: vec![
+            col_def(0, 0, 1, "id", t_int8, true),
+            col_def(1, 0, 2, "email", t_text, true),
+            col_def(2, 0, 3, "full_name", t_text, false),
+            col_def(3, 0, 4, "is_active", t_bool, true),
+            col_def(4, 0, 5, "created_at", t_timestamptz, true),
+        ],
+        primary_key: Some(PrimaryKey {
+            columns: vec![Id(0)],
+            name: Some("users_pkey".into()),
+        }),
+        unique_keys: vec![],
+        foreign_keys_out: vec![],
+        foreign_keys_in: vec![],
+        comment: None,
+    });
+    let _ = r_users;
+
+    b.add_relation(Relation {
+        id: Id(1),
+        schema: s_public,
+        oid: Oid(16385),
+        name: "orders".into(),
+        kind: RelationKind::Table,
+        columns: vec![
+            col_def(10, 1, 1, "id", t_int8, true),
+            col_def(11, 1, 2, "user_id", t_int8, true),
+            col_def(12, 1, 3, "status", t_text, true),
+            col_def(13, 1, 4, "total_cents", t_int8, true),
+            col_def(14, 1, 5, "placed_at", t_timestamptz, true),
+        ],
+        primary_key: Some(PrimaryKey {
+            columns: vec![Id(10)],
+            name: Some("orders_pkey".into()),
+        }),
+        unique_keys: vec![],
+        foreign_keys_out: vec![],
+        foreign_keys_in: vec![],
+        comment: None,
+    });
+
+    b.add_relation(Relation {
+        id: Id(2),
+        schema: s_analytics,
+        oid: Oid(16386),
+        name: "daily_revenue".into(),
+        kind: RelationKind::MaterializedView,
+        columns: vec![
+            col_def(20, 2, 1, "day", t_date, true),
+            col_def(21, 2, 2, "order_count", t_int8, true),
+            col_def(22, 2, 3, "gross_usd", t_numeric, true),
+        ],
+        primary_key: None,
+        unique_keys: vec![],
+        foreign_keys_out: vec![],
+        foreign_keys_in: vec![],
+        comment: None,
+    });
+
+    b.add_function(Function {
+        id: Id(0),
+        schema: s_public,
+        name: "format_currency".into(),
+        signature: "format_currency(amount numeric)".into(),
+        return_type: "text".into(),
+        is_procedure: false,
+    });
+
+    Arc::new(b.build())
+}
+
+fn populate_connected_state(s: &mut PgnativeApp) -> ConnectionId {
+    let conn_id = ConnectionId(Uuid::new_v4());
+    s.active_connection = Some(conn_id);
+    s.active_connection_name = Some("prod-analytics (localhost / analytics)".into());
+    s.schema = Some(sample_schema());
+    s.expanded_relations.insert("public.users".into());
+    s.history_results = vec![
+        "SELECT id, email, full_name, is_active FROM public.users ORDER BY id LIMIT 25;".into(),
+        "SELECT day, order_count, gross_usd FROM analytics.daily_revenue ORDER BY day DESC LIMIT 14;".into(),
+        "SELECT status, count(*) AS orders FROM public.orders GROUP BY status;".into(),
+    ];
+
+    if let Some(tab) = s.editor_tabs.get_mut("tab-1") {
+        tab.set_content(
+            "SELECT u.id, u.email, u.full_name, u.is_active, count(o.id) AS orders\n\
+             FROM public.users u\n\
+             LEFT JOIN public.orders o ON o.user_id = u.id\n\
+             GROUP BY u.id\n\
+             ORDER BY u.id\n\
+             LIMIT 25;",
+        );
+    }
+
+    let mut store = s.store.write();
+    store.clear();
+    store.set_columns(vec![
+        "id".into(),
+        "email".into(),
+        "full_name".into(),
+        "is_active".into(),
+        "orders".into(),
+    ]);
+    let rows = vec![
+        Row::new(vec![
+            CellValue::BigInt(1001),
+            CellValue::Text(bytes::Bytes::from_static(b"ada@example.com")),
+            CellValue::Text(bytes::Bytes::from_static(b"Ada Lovelace")),
+            CellValue::Bool(true),
+            CellValue::BigInt(14),
+        ]),
+        Row::new(vec![
+            CellValue::BigInt(1002),
+            CellValue::Text(bytes::Bytes::from_static(b"grace@example.com")),
+            CellValue::Text(bytes::Bytes::from_static(b"Grace Hopper")),
+            CellValue::Bool(true),
+            CellValue::BigInt(9),
+        ]),
+        Row::new(vec![
+            CellValue::BigInt(1003),
+            CellValue::Text(bytes::Bytes::from_static(b"linus@example.com")),
+            CellValue::Null,
+            CellValue::Bool(true),
+            CellValue::BigInt(3),
+        ]),
+        Row::new(vec![
+            CellValue::BigInt(1004),
+            CellValue::Text(bytes::Bytes::from_static(b"margaret@example.com")),
+            CellValue::Text(bytes::Bytes::from_static(b"Margaret Hamilton")),
+            CellValue::Bool(true),
+            CellValue::BigInt(22),
+        ]),
+        Row::new(vec![
+            CellValue::BigInt(1005),
+            CellValue::Text(bytes::Bytes::from_static(b"ken@example.com")),
+            CellValue::Text(bytes::Bytes::from_static(b"Ken Thompson")),
+            CellValue::Bool(false),
+            CellValue::BigInt(0),
+        ]),
+        Row::new(vec![
+            CellValue::BigInt(1006),
+            CellValue::Text(bytes::Bytes::from_static(b"barbara@example.com")),
+            CellValue::Text(bytes::Bytes::from_static(b"Barbara Liskov")),
+            CellValue::Bool(true),
+            CellValue::BigInt(17),
+        ]),
+        Row::new(vec![
+            CellValue::BigInt(1007),
+            CellValue::Text(bytes::Bytes::from_static(b"donald@example.com")),
+            CellValue::Text(bytes::Bytes::from_static(b"Donald Knuth")),
+            CellValue::Bool(true),
+            CellValue::BigInt(5),
+        ]),
+        Row::new(vec![
+            CellValue::BigInt(1008),
+            CellValue::Text(bytes::Bytes::from_static(b"radia@example.com")),
+            CellValue::Text(bytes::Bytes::from_static(b"Radia Perlman")),
+            CellValue::Bool(true),
+            CellValue::BigInt(11),
+        ]),
+    ];
+    store.push_batch(rows);
+    store.complete();
+    drop(store);
+
+    s.last_completed_query = Some(QueryId(Uuid::new_v4()));
+    conn_id
+}
+
+fn scene_empty(_s: &mut PgnativeApp) {}
+
+fn scene_connected(s: &mut PgnativeApp) {
+    let _ = populate_connected_state(s);
+}
+
+fn scene_completions(s: &mut PgnativeApp) {
+    let _ = populate_connected_state(s);
+    if let Some(tab) = s.editor_tabs.get_mut("tab-1") {
+        // Alias resolution scans SQL before the caret, so place `FROM public.users u`
+        // before `u.` to display alias-resolved Column completions.
+        let sql = "SELECT u.id, u.email\nFROM public.users u\nWHERE u.";
+        tab.set_content(sql);
+        tab.cursor = sql.len();
+        tab.edit.set_caret(sql.len());
+    }
+}
+
+fn scene_connections(s: &mut PgnativeApp) {
+    s.connections_open = true;
+    s.connection_form.name = "Staging Analytics".into();
+    s.connection_form.host = "db.staging.internal".into();
+    s.connection_form.port = 5432;
+    s.connection_form.dbname = "analytics".into();
+    s.connection_form.username = "readonly".into();
+    s.connection_form.ssl_mode = "require".into();
+    s.connection_edits.sync_from_form(&s.connection_form);
+}
+
+fn scene_tx_dialog(s: &mut PgnativeApp) {
+    let conn_id = populate_connected_state(s);
+    s.controller.state.write().set_tx(
+        conn_id,
+        TxState::InTransaction {
+            since: Some(Instant::now()),
+            readonly: false,
+        },
+    );
+    s.pending_disconnect = Some(conn_id);
+}
+
+fn scene_error(s: &mut PgnativeApp) {
+    let _ = populate_connected_state(s);
+    if let Some(tab) = s.editor_tabs.get_mut("tab-1") {
+        tab.set_content("SELECT id, status\nFROM public.orders\nWHERE usr_id = 42;");
+    }
+    let mut store = s.store.write();
+    store.clear();
+    store.fail();
+    drop(store);
+    s.last_completed_query = None;
+    s.query_error = Some(
+        "ERROR: column \"usr_id\" does not exist\nLINE 3: WHERE usr_id = 42\nHINT: Perhaps you meant to reference the column \"orders.user_id\"."
+            .into(),
+    );
+}
+
+type SceneEntry = (&'static str, fn(&mut PgnativeApp));
+
+static SCENES: &[SceneEntry] = &[
+    ("empty", scene_empty),
+    ("connected", scene_connected),
+    ("completions", scene_completions),
+    ("connections", scene_connections),
+    ("tx-dialog", scene_tx_dialog),
+    ("error", scene_error),
+];
+
+/// Build the Rune [`AppSpec`] for pgNative (used by both native launch and headless tests).
+#[must_use]
+pub fn app_spec() -> AppSpec<PgnativeApp> {
+    AppSpec {
+        min_size: Some((900.0, 600.0)),
+        scenes: SCENES,
+        setup: Some(setup_app),
+        poll: Some(poll_app),
+        ..AppSpec::new(
+            "pgNative",
+            (1280.0, 800.0),
+            PgnativeApp::new,
+            PgnativeApp::view,
+        )
+    }
+}
+
+/// Launch the native Rune desktop application.
 ///
-/// Uses `directories` for storage path, Tokio runtime re-used from `eframe`
-/// winit loop where available. Returns `eframe::Result` for caller (e.g. `main.rs`).
-pub fn run_native() -> eframe::Result<()> {
-    // The AppRuntime dispatcher needs a Tokio context: eframe's UI thread has
-    // none, so `Handle::try_current()` in `PgnativeApp::new` would fail, the
-    // command channel would never be drained, and every Connect/Run/Cancel
-    // would silently go nowhere (found by E2E: zero events, zero PG backends).
-    // Enter a runtime here and keep it alive for the whole window lifetime.
+/// Enters a multi-threaded Tokio runtime before starting Rune so `AppRuntime`
+/// and off-thread SQLite persistence have an active executor for the whole window lifetime.
+///
+/// # Panics
+///
+/// Panics if the Tokio runtime cannot be created.
+pub fn run_native() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("pgnative-tokio")
         .build()
         .expect("tokio runtime for AppRuntime dispatcher");
     let _guard = rt.enter();
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_title("pgNative"),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "pgNative",
-        opts,
-        Box::new(|cc| Ok(Box::new(PgnativeApp::new(cc)))),
-    )
+
+    App::new(app_spec())
+        .on_key_capture(handle_key_capture)
+        .run();
 }
 
 #[cfg(test)]
@@ -1338,7 +1685,7 @@ mod tests {
     fn migrations_idempotent() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
-        migrate(&conn).unwrap(); // second run must be no-op
+        migrate(&conn).unwrap();
         let v: i32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
@@ -1363,5 +1710,39 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
         let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn headless_theme_toggle_and_new_tab() {
+        let mut rt = App::new(app_spec())
+            .on_key_capture(handle_key_capture)
+            .headless_runtime((1280.0, 800.0), rune::Env::default());
+
+        rt.frame(0.0);
+        assert!(rt.state.theme.is_dark);
+        assert_eq!(rt.state.tab_order.len(), 1);
+
+        rt.state.create_new_tab();
+        rt.state.theme = crate::ui::theme::Theme::light();
+        rt.frame(1.0 / 60.0);
+
+        assert!(!rt.state.theme.is_dark);
+        assert_eq!(rt.state.tab_order.len(), 2);
+        assert_eq!(rt.state.active_tab.as_deref(), Some("tab-2"));
+    }
+
+    #[test]
+    fn headless_all_scenes_render_cleanly() {
+        for (name, setup_fn) in SCENES {
+            let mut rt = App::new(app_spec())
+                .on_key_capture(handle_key_capture)
+                .headless_runtime((1280.0, 800.0), rune::Env::default());
+            setup_fn(&mut rt.state);
+            rt.frame(0.0);
+            assert!(
+                rt.state.active_tab.is_some(),
+                "scene {name} should have an active tab"
+            );
+        }
     }
 }

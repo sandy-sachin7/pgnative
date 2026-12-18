@@ -2,7 +2,7 @@
 
 A fast, native PostgreSQL client for developers who just want to query, inspect, and edit their database.
 
-PostgreSQL only. No Electron. Local desktop app (Rust + egui). The UI never blocks on database I/O: connections, queries, schema introspection, and exports all run async with real PostgreSQL cancellation.
+PostgreSQL only. No Electron. Local desktop app (Rust + Rune). The UI never blocks on database I/O: connections, queries, schema introspection, and exports all run async with real PostgreSQL cancellation.
 
 ## Install
 
@@ -82,8 +82,8 @@ Inline row editing is **not yet exposed in the UI** — the results grid is read
 ## Architecture (short)
 
 ```text
-egui UI (app::ui) → commands → Tokio runtime → PostgreSQL
-                        ↑ events (bounded channels, UI never blocks)
+Rune UI (app::ui) -> commands -> Tokio runtime -> PostgreSQL
+                        ^ events (bounded channels, UI never blocks)
 ```
 
 Crates: `app` (UI + runtime), `db` (connection, introspection), `results` (value, stream, store, viewport, portal, table_browser, edit, export), `schema` (model, cache, completion), `storage` (connections, history, editor_state, preferences, keychain).
@@ -96,6 +96,9 @@ Product rules live in `AGENTS.md`; design decisions in `docs/decisions/`.
 cargo test --workspace   # unit + integration (integration needs Docker for PG16 testcontainers)
 cargo fmt --check
 cargo clippy --workspace --all-targets --all-features
+cargo run -p pgnative-app -- --scene connected --snap /tmp/pgnative.png --size 1280x800 --scale 2
 ```
+
+Built-in headless scenes (`empty`, `connected`, `completions`, `connections`, `tx-dialog`, `error`) render offline PNG snapshots via `--scene <name> --snap <path>` (add `--theme light` or `--theme dark`).
 
 See `docs/benchmarks.md` for the benchmarking methodology (no published numbers yet).

@@ -1,9 +1,7 @@
 //! pgNative desktop entrypoint.
-//! One binary for now per product decision — delegates to `pgnative-app::run_native`.
+//! Delegates to `pgnative_app::run_native` after initializing tracing and GPU prewarm.
 
-fn main() -> eframe::Result<()> {
-    // Structured logging for diagnostics (no secrets — see AGENTS.md §35).
-    // `tracing_subscriber::fmt` with env filter is cheap and respects RUST_LOG.
+fn main() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -11,5 +9,6 @@ fn main() -> eframe::Result<()> {
         )
         .try_init();
 
-    pgnative_app::run_native()
+    rune::prewarm_gpu();
+    pgnative_app::run_native();
 }
