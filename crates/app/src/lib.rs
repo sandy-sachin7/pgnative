@@ -556,6 +556,8 @@ pub struct PgnativeApp {
     pub tab_order: Vec<String>,
     /// Currently active editor tab id.
     pub active_tab: Option<String>,
+    /// Next monotonic numeric suffix for newly created editor tabs.
+    next_tab_number: usize,
     /// Explorer filter text edit buffer.
     pub explorer_filter: TextEdit,
     /// Schema names explicitly collapsed by the user.
@@ -654,6 +656,7 @@ impl PgnativeApp {
             editor_tabs,
             tab_order: vec!["tab-1".to_string()],
             active_tab: Some("tab-1".to_string()),
+            next_tab_number: 2,
             explorer_filter: TextEdit::default(),
             collapsed_schemas: HashSet::new(),
             expanded_relations: HashSet::new(),
@@ -1049,10 +1052,11 @@ impl PgnativeApp {
 
     /// Create and focus a new SQL editor tab.
     pub fn create_new_tab(&mut self) {
-        let mut next_num = self.tab_order.len() + 1;
+        let mut next_num = self.next_tab_number;
         while self.editor_tabs.contains_key(&format!("tab-{next_num}")) {
             next_num += 1;
         }
+        self.next_tab_number = next_num + 1;
         let id = format!("tab-{next_num}");
         self.editor_tabs
             .insert(id.clone(), crate::ui::editor::EditorTab::new(id.clone()));
@@ -1346,8 +1350,10 @@ impl PgnativeApp {
                 .label(format!("SQL tab {tab_id}"))
                 .hit()
                 .on_press(move |app: &mut Self| {
-                    app.active_tab = Some(id_for_click.clone());
-                    app.ui_state.active_tab = Some(id_for_click.clone());
+                    if app.editor_tabs.contains_key(&id_for_click) {
+                        app.active_tab = Some(id_for_click.clone());
+                        app.ui_state.active_tab = Some(id_for_click.clone());
+                    }
                 });
 
             if active {
@@ -2567,5 +2573,46 @@ mod tests {
             "p95 frame time {:.2}ms exceeded {budget_ms}ms budget",
             p95.as_secs_f64() * 1000.0
         );
+    }
+
+    #[test]
+    fn tab_numbering_is_monotonic_across_add_and_close() {
+        let mut app = PgnativeApp::new();
+        assert_eq!(app.tab_order, vec!["tab-1"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-1"));
+
+        app.create_new_tab();
+        app.create_new_tab();
+        assert_eq!(app.tab_order, vec!["tab-1", "tab-2", "tab-3"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
+
+        app.close_tab("tab-1");
+        app.close_tab("tab-2");
+        assert_eq!(app.tab_order, vec!["tab-3"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
+
+        // Closing the last remaining tab is a no-op.
+        app.close_tab("tab-3");
+        assert_eq!(app.tab_order, vec!["tab-3"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
+        assert!(app.editor_tabs.contains_key("tab-3"));
+
+        // Adding a tab after closing earlier tabs allocates tab-4, never reusing tab-2.
+        app.create_new_tab();
+        assert_eq!(app.tab_order, vec!["tab-3", "tab-4"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-4"));
+        assert_eq!(app.ui_state.active_tab.as_deref(), Some("tab-4"));
+
+        // Closing the rightmost active tab moves focus to a valid remaining tab,
+        // and the next created tab still increments monotonically to tab-5.
+        app.close_tab("tab-4");
+        assert_eq!(app.tab_order, vec!["tab-3"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-3"));
+        assert_eq!(app.ui_state.active_tab.as_deref(), Some("tab-3"));
+
+        app.create_new_tab();
+        assert_eq!(app.tab_order, vec!["tab-3", "tab-5"]);
+        assert_eq!(app.active_tab.as_deref(), Some("tab-5"));
+        assert_eq!(app.ui_state.active_tab.as_deref(), Some("tab-5"));
     }
 }
